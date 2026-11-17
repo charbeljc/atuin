@@ -299,8 +299,13 @@ arg-history-prune-cwd = Restrict the prune to commands run in this directory
 arg-history-prune-failed = Also delete commands whose exit code is not 0
     .long = 
         With --failed, commands whose exit code is not 0 are deleted, selected from the whole
-        history. Without --cwd or --failed, the prune deletes what the exclusion filters refuse
-        and nothing else.
+        history. Without --cwd, --failed or --exit, the prune deletes what the exclusion filters
+        refuse and nothing else.
+arg-history-prune-exit = Delete commands that exited with one of these codes
+    .long = 
+        Delete every command that exited with one of the given codes, selected from the whole
+        history. Repeatable: --exit 127 --exit 130. Combine it with --cwd to limit the prune to
+        one directory, or with --failed to also take every other non-zero exit.
 cmd-history-dedup = Delete duplicate history entries (that have the same command, cwd and hostname)
 arg-history-dedup-before = Only delete results added before this date, read in the configured timezone unless it carries an explicit offset
 arg-history-dedup-dupkeep = How many recent duplicates to keep

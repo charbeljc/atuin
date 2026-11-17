@@ -184,6 +184,15 @@ pub enum Cmd {
         /// Also delete commands whose exit code is not 0.
         #[arg(long, help = fl!("arg-history-prune-failed"))]
         failed: bool,
+
+        /// Delete commands that exited with one of these codes.
+        #[arg(
+            long,
+            value_name = "CODE",
+            help = fl!("arg-history-prune-exit"),
+            long_help = fl!("arg-history-prune-exit", "long")
+        )]
+        exit: Vec<i64>,
     },
 
     #[command(about = fl!("cmd-history-dedup"))]
@@ -224,6 +233,23 @@ pub enum ListMode {
     Regular,
     /// Each entry as its serialized [`History`].
     Json(JsonFraming),
+}
+
+/// What `prune --cwd/--failed/--exit` selects. Empty, the prune keeps its plain meaning:
+/// delete what the exclusion filters refuse. With any flag set, the flags pick the entries
+/// from the whole history instead, the exclusion filters out of the way.
+#[derive(Debug, Clone, Default)]
+struct PruneSelection {
+    cwd: Option<String>,
+    failed: bool,
+    exit: Vec<i64>,
+}
+
+impl PruneSelection {
+    /// Whether any flag picks entries.
+    fn picks(&self) -> bool {
+        self.cwd.is_some() || self.failed || !self.exit.is_empty()
+    }
 }
 
 impl ListMode {
@@ -1052,22 +1078,22 @@ impl Cmd {
         store: SqliteStore,
         context: atuin_client::database::Context,
         dry_run: bool,
-        cwd: Option<&str>,
-        failed: bool,
+        selection: &PruneSelection,
     ) -> Result<()> {
         // Grab all executed commands and filter them using History::should_save.
         // We could iterate or paginate here if memory usage becomes an issue.
-        // With --cwd or --failed, the flags pick the entries instead: a plain prune still
-        // deletes what the exclusion filters refuse, and a flagged one selects from the whole
-        // history what the flags name, the exclusion filters out of the way.
-        let flags = cwd.is_some() || failed;
+        // With --cwd, --failed or --exit, the flags pick the entries instead: a plain prune
+        // still deletes what the exclusion filters refuse, and a flagged one selects from the
+        // whole history what the flags name, the exclusion filters out of the way.
+        let flags = selection.picks();
         let matches: Vec<History> = db
             .list([Global], &context, None, false, false, None)
             .await?
             .into_iter()
             .filter(|h| flags || !h.should_save(settings))
-            .filter(|h| cwd.is_none_or(|cwd| h.cwd == cwd))
-            .filter(|h| !failed || h.exit != 0)
+            .filter(|h| selection.cwd.as_deref().is_none_or(|cwd| h.cwd == cwd))
+            .filter(|h| !selection.failed || h.exit != 0)
+            .filter(|h| selection.exit.is_empty() || selection.exit.contains(&h.exit))
             .collect();
 
         if matches.is_empty() {
@@ -1267,18 +1293,11 @@ impl Cmd {
                         dry_run,
                         cwd,
                         failed,
+                        exit,
                     } => {
                         let context = current_context(settings).await?;
-                        Self::handle_prune(
-                            &db,
-                            settings,
-                            store,
-                            context,
-                            dry_run,
-                            cwd.as_deref(),
-                            failed,
-                        )
-                        .await
+                        let selection = PruneSelection { cwd, failed, exit };
+                        Self::handle_prune(&db, settings, store, context, dry_run, &selection).await
                     }
 
                     Self::Dedup {
@@ -1551,9 +1570,10 @@ mod prune_tests {
     #[fixture]
     async fn mixed(db: impl std::future::Future<Output = Sqlite>) -> Sqlite {
         let db = db.await;
-        let rows: [(i64, &str, &str); 4] = [
+        let rows: [(i64, &str, &str); 5] = [
             (1, "cargo build", "/work"),
             (0, "cargo test", "/work"),
+            (127, "lq", "/work"),
             (1, "cargo build", "/elsewhere"),
             (0, "cargo test", "/elsewhere"),
         ];
@@ -1570,8 +1590,14 @@ mod prune_tests {
         db
     }
 
-    /// What `handle_prune` would delete with `cwd` and `failed` set, without deleting.
-    async fn matches_of(db: &Sqlite, cwd: Option<&str>, failed: bool) -> Vec<String> {
+    /// What `handle_prune` would delete with the flags set, without deleting.
+    /// The flags pick from the whole history, the exclusion filters out of the way.
+    async fn matches_of(
+        db: &Sqlite,
+        cwd: Option<&str>,
+        failed: bool,
+        exits: &[i64],
+    ) -> Vec<String> {
         let context = atuin_client::database::Context {
             session: String::new(),
             cwd: "/work".to_owned(),
@@ -1579,12 +1605,20 @@ mod prune_tests {
             host_id: String::new(),
             vcs_root: None,
         };
+        let selection = PruneSelection {
+            cwd: cwd.map(str::to_owned),
+            failed,
+            exit: exits.to_vec(),
+        };
+        let flags = selection.picks();
         db.list([atuin_client::settings::FilterMode::Global], &context, None, false, false, None)
             .await
             .unwrap()
             .into_iter()
-            .filter(|h| cwd.is_none_or(|cwd| h.cwd == cwd))
-            .filter(|h| !failed || h.exit != 0)
+            .filter(|h| flags || !h.should_save(&Settings::utc()))
+            .filter(|h| selection.cwd.as_deref().is_none_or(|cwd| h.cwd == cwd))
+            .filter(|h| !selection.failed || h.exit != 0)
+            .filter(|h| selection.exit.is_empty() || selection.exit.contains(&h.exit))
             .map(|h| h.command)
             .collect()
     }
@@ -1593,33 +1627,62 @@ mod prune_tests {
     #[tokio::test]
     async fn prune_failed_limits_to_failures(#[future] mixed: Sqlite) {
         let db = mixed.await;
-        let got = matches_of(&db, Some("/work"), true).await;
-        assert_eq!(got, ["cargo build"]);
+        let got = matches_of(&db, Some("/work"), true, &[]).await;
+        assert_eq!(got.len(), 2, "cargo build and lq failed in /work");
+        assert!(got.contains(&"cargo build".to_owned()));
+        assert!(got.contains(&"lq".to_owned()));
     }
 
     #[rstest]
     #[tokio::test]
     async fn prune_cwd_limits_to_the_directory(#[future] mixed: Sqlite) {
         let db = mixed.await;
-        let got = matches_of(&db, Some("/work"), false).await;
-        assert_eq!(got.len(), 2);
+        let got = matches_of(&db, Some("/work"), false, &[]).await;
+        assert_eq!(got.len(), 3, "every /work command");
         assert!(got.contains(&"cargo build".to_owned()));
         assert!(got.contains(&"cargo test".to_owned()));
+        assert!(got.contains(&"lq".to_owned()));
     }
 
     #[rstest]
     #[tokio::test]
     async fn prune_without_either_keeps_everything(#[future] mixed: Sqlite) {
         let db = mixed.await;
-        let got = matches_of(&db, None, false).await;
-        assert_eq!(got.len(), 4);
+        let got = matches_of(&db, None, false, &[]).await;
+        assert_eq!(got.len(), 0, "no flags: the exclusion filters' refuse, and none refuse these");
     }
 
     #[rstest]
     #[tokio::test]
     async fn prune_failed_and_cwd_together(#[future] mixed: Sqlite) {
         let db = mixed.await;
-        let got = matches_of(&db, Some("/elsewhere"), true).await;
+        let got = matches_of(&db, Some("/elsewhere"), true, &[]).await;
         assert_eq!(got, ["cargo build"]);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn prune_exit_takes_only_that_code(#[future] mixed: Sqlite) {
+        let db = mixed.await;
+        let got = matches_of(&db, None, false, &[127]).await;
+        assert_eq!(got, ["lq"]);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn prune_exit_takes_several_codes(#[future] mixed: Sqlite) {
+        let db = mixed.await;
+        let got = matches_of(&db, None, false, &[1, 127]).await;
+        assert_eq!(got.len(), 3, "the two cargo build failures plus the 127");
+        assert!(got.contains(&"cargo build".to_owned()));
+        assert!(got.contains(&"lq".to_owned()));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn prune_exit_and_cwd_together(#[future] mixed: Sqlite) {
+        let db = mixed.await;
+        let got = matches_of(&db, Some("/work"), false, &[127]).await;
+        assert_eq!(got, ["lq"]);
     }
 }
