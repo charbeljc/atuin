@@ -172,6 +172,18 @@ pub enum Cmd {
     Prune {
         #[arg(short = 'n', long, help = fl!("arg-history-dry-run"))]
         dry_run: bool,
+
+        /// Restrict the prune to commands run in this directory.
+        #[arg(
+            long,
+            help = fl!("arg-history-prune-cwd"),
+            long_help = fl!("arg-history-prune-cwd", "long")
+        )]
+        cwd: Option<String>,
+
+        /// Also delete commands whose exit code is not 0.
+        #[arg(long, help = fl!("arg-history-prune-failed"))]
+        failed: bool,
     },
 
     #[command(about = fl!("cmd-history-dedup"))]
@@ -1040,6 +1052,8 @@ impl Cmd {
         store: SqliteStore,
         context: atuin_client::database::Context,
         dry_run: bool,
+        cwd: Option<&str>,
+        failed: bool,
     ) -> Result<()> {
         // Grab all executed commands and filter them using History::should_save.
         // We could iterate or paginate here if memory usage becomes an issue.
@@ -1048,6 +1062,8 @@ impl Cmd {
             .await?
             .into_iter()
             .filter(|h| !h.should_save(settings))
+            .filter(|h| cwd.is_none_or(|cwd| h.cwd == cwd))
+            .filter(|h| !failed || h.exit != 0)
             .collect();
 
         if matches.is_empty() {
@@ -1243,9 +1259,22 @@ impl Cmd {
 
                     Self::InitStore => history_store.init_store(&db, settings).await,
 
-                    Self::Prune { dry_run } => {
+                    Self::Prune {
+                        dry_run,
+                        cwd,
+                        failed,
+                    } => {
                         let context = current_context(settings).await?;
-                        Self::handle_prune(&db, settings, store, context, dry_run).await
+                        Self::handle_prune(
+                            &db,
+                            settings,
+                            store,
+                            context,
+                            dry_run,
+                            cwd.as_deref(),
+                            failed,
+                        )
+                        .await
                     }
 
                     Self::Dedup {
@@ -1499,5 +1528,94 @@ mod tests {
 
         assert_eq!(result.is_err(), expect_error, "{result:?}");
         assert_eq!(db.history_count(false).await.unwrap(), rows_left);
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use rstest::{fixture, rstest};
+
+    use super::*;
+
+    #[fixture]
+    async fn db() -> Sqlite {
+        Sqlite::in_memory(Duration::from_secs(2)).await.unwrap()
+    }
+
+    /// A history holding, for one directory's commands: a failure and a success, plus one of
+    /// each in another directory.
+    #[fixture]
+    async fn mixed(db: impl std::future::Future<Output = Sqlite>) -> Sqlite {
+        let db = db.await;
+        let rows: [(i64, &str, &str); 4] = [
+            (1, "cargo build", "/work"),
+            (0, "cargo test", "/work"),
+            (1, "cargo build", "/elsewhere"),
+            (0, "cargo test", "/elsewhere"),
+        ];
+        for (exit, command, cwd) in rows {
+            let entry: History = History::import()
+                .timestamp(time::OffsetDateTime::now_utc())
+                .command(command)
+                .cwd(cwd)
+                .exit(exit)
+                .build()
+                .into();
+            db.save(&entry).await.unwrap();
+        }
+        db
+    }
+
+    /// What `handle_prune` would delete with `cwd` and `failed` set, without deleting.
+    async fn matches_of(db: &Sqlite, cwd: Option<&str>, failed: bool) -> Vec<String> {
+        let context = atuin_client::database::Context {
+            session: String::new(),
+            cwd: "/work".to_owned(),
+            cmd_origin: CmdOrigin::default(),
+            host_id: String::new(),
+            vcs_root: None,
+        };
+        db.list([atuin_client::settings::FilterMode::Global], &context, None, false, false, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|h| cwd.is_none_or(|cwd| h.cwd == cwd))
+            .filter(|h| !failed || h.exit != 0)
+            .map(|h| h.command)
+            .collect()
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn prune_failed_limits_to_failures(#[future] mixed: Sqlite) {
+        let db = mixed.await;
+        let got = matches_of(&db, Some("/work"), true).await;
+        assert_eq!(got, ["cargo build"]);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn prune_cwd_limits_to_the_directory(#[future] mixed: Sqlite) {
+        let db = mixed.await;
+        let got = matches_of(&db, Some("/work"), false).await;
+        assert_eq!(got.len(), 2);
+        assert!(got.contains(&"cargo build".to_owned()));
+        assert!(got.contains(&"cargo test".to_owned()));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn prune_without_either_keeps_everything(#[future] mixed: Sqlite) {
+        let db = mixed.await;
+        let got = matches_of(&db, None, false).await;
+        assert_eq!(got.len(), 4);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn prune_failed_and_cwd_together(#[future] mixed: Sqlite) {
+        let db = mixed.await;
+        let got = matches_of(&db, Some("/elsewhere"), true).await;
+        assert_eq!(got, ["cargo build"]);
     }
 }
