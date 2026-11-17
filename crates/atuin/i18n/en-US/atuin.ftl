@@ -294,12 +294,13 @@ cmd-history-prune = Delete history entries matching the configured exclusion fil
 arg-history-dry-run = List matching history lines without performing the actual deletion
 arg-history-prune-cwd = Restrict the prune to commands run in this directory
     .long = 
-        Delete only the history entries whose working directory is this one, instead of the whole
-        history. Combine it with --failed to clean one directory's failures.
+        Delete only the history entries whose working directory is this one, selected from the
+        whole history. Combine it with --failed to clean one directory's failures.
 arg-history-prune-failed = Also delete commands whose exit code is not 0
     .long = 
-        With --failed, commands whose exit code is not 0 are deleted too. Without it, only what
-        the exclusion filters refuse is deleted.
+        With --failed, commands whose exit code is not 0 are deleted, selected from the whole
+        history. Without --cwd or --failed, the prune deletes what the exclusion filters refuse
+        and nothing else.
 cmd-history-dedup = Delete duplicate history entries (that have the same command, cwd and hostname)
 arg-history-dedup-before = Only delete results added before this date, read in the configured timezone unless it carries an explicit offset
 arg-history-dedup-dupkeep = How many recent duplicates to keep

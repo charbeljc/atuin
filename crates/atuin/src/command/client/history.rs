@@ -1057,11 +1057,15 @@ impl Cmd {
     ) -> Result<()> {
         // Grab all executed commands and filter them using History::should_save.
         // We could iterate or paginate here if memory usage becomes an issue.
+        // With --cwd or --failed, the flags pick the entries instead: a plain prune still
+        // deletes what the exclusion filters refuse, and a flagged one selects from the whole
+        // history what the flags name, the exclusion filters out of the way.
+        let flags = cwd.is_some() || failed;
         let matches: Vec<History> = db
             .list([Global], &context, None, false, false, None)
             .await?
             .into_iter()
-            .filter(|h| !h.should_save(settings))
+            .filter(|h| flags || !h.should_save(settings))
             .filter(|h| cwd.is_none_or(|cwd| h.cwd == cwd))
             .filter(|h| !failed || h.exit != 0)
             .collect();
