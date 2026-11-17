@@ -633,7 +633,8 @@ fn tool_definitions() -> Vec<Tool> {
                     sentence; terms are AND-ed. An empty string returns the most \
                     recent commands. Supports fzf-style operators per \
                     space-separated term: ^prefix, suffix$, 'exact-substring, \
-                    !negate, and r/regex/.",
+                    !negate, and r/regex/. There are no wildcards: `*` and `?` match \
+                    literally.",
             },
             "filter_modes": {
                 "type": "array",
