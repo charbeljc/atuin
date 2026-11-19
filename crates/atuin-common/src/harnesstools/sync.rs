@@ -37,6 +37,7 @@ use crate::harnesstools::session::{Message, SessionId};
 mod amp;
 mod antigravity;
 mod ccode;
+mod codewhale;
 mod codex;
 mod copilot;
 mod grok;

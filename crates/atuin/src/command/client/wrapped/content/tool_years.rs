@@ -270,6 +270,7 @@ pub const fn harness_tool(harness: HarnessKind) -> Option<&'static str> {
         HarnessKind::Antigravity => Some("agy"),
         HarnessKind::ClaudeCode => Some("claude"),
         HarnessKind::Codex => Some("codex"),
+        HarnessKind::Codewhale => Some("codewhale"),
         HarnessKind::Copilot => Some("copilot"),
         HarnessKind::Grok => Some("grok"),
         HarnessKind::Hermes => Some("hermes"),

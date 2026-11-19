@@ -32,6 +32,7 @@ pub const KNOWN_AGENTS: &[&str] = &[
     "antigravity",
     "claude-code",
     "codex",
+    "codewhale",
     "copilot",
     "grok",
     "hermes",

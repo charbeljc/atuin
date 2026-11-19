@@ -625,6 +625,7 @@ const fn path_key(target: AnyHarness) -> &'static str {
         AnyHarness::Amp(_)
         | AnyHarness::Antigravity(_)
         | AnyHarness::Codex(_)
+        | AnyHarness::Codewhale(_)
         | AnyHarness::Copilot(_)
         | AnyHarness::Hermes(_)
         | AnyHarness::Kiro(_)
@@ -779,6 +780,21 @@ fn native(target: AnyHarness, name: &str) -> bool {
             "todowrite",
             "todoread",
             "patch",
+        ],
+        // Codewhale's engine tools, as `crates/engine/src/tools` names them.
+        AnyHarness::Codewhale(_) => &[
+            "bash",
+            "read_file",
+            "write_file",
+            "edit_file",
+            "apply_patch",
+            "list_dir",
+            "file_search",
+            "grep_files",
+            "fetch_url",
+            "diagnostics",
+            "update_plan",
+            "lsp",
         ],
         AnyHarness::Pi(_) => &["bash", "read", "write", "edit", "grep", "find", "ls"],
         // What Vibe 3.1.3 offers the model, by the names it calls them (after their group).

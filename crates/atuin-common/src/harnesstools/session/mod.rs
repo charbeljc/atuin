@@ -551,6 +551,7 @@ pub mod any;
 
 use crate::harnesstools::antigravity::session::AntigravityMessage;
 use crate::harnesstools::ccode::session::CcodeMessage;
+use crate::harnesstools::codewhale::session::CodewhaleMessage;
 use crate::harnesstools::codex::session::CodexMessage;
 use crate::harnesstools::copilot::session::CopilotMessage;
 use crate::harnesstools::grok::session::GrokRecord;
@@ -565,6 +566,7 @@ use crate::harnesstools::vibe::session::VibeMessage;
 #[derive(Debug, Clone)]
 pub enum AnyMessage {
     Ccode(CcodeMessage),
+    Codewhale(CodewhaleMessage),
     Codex(CodexMessage),
     Copilot(CopilotMessage),
     Grok(GrokRecord),

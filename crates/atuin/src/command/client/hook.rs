@@ -95,13 +95,24 @@ fn resolve_hook_author_with(
     Some(harness_name)
 }
 
+/// Codewhale's hook context: the `DEEPSEEK_*` variables it sets, read as
+/// [`HookEvent::from_codewhale`] takes them.
+fn codewhale_environment(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
 #[instrument(level = "trace", skip_all, err(level = "debug"))]
 async fn handle(agent_name: &str, settings: &Arc<Settings>) -> Result<()> {
     let harness = AnyHarness::from_name(agent_name)?;
+    // Codewhale hands the event over in the environment, not on stdin: what it writes there is
+    // a document atuin reads nothing of (see `HookEvent::from_codewhale`).
+    let codewhale = harness.name() == "codewhale";
 
     // Read whatever the hook is skipped for, so the agent's write of the event never fails.
     let mut input = String::new();
-    std::io::stdin().read_to_string(&mut input)?;
+    if !codewhale {
+        std::io::stdin().read_to_string(&mut input)?;
+    }
 
     // Never recurse or pollute history when invoked inside a background judge subprocess!
     #[cfg(feature = "daemon")]
@@ -116,17 +127,21 @@ async fn handle(agent_name: &str, settings: &Arc<Settings>) -> Result<()> {
         return Ok(());
     };
 
-    if input.trim().is_empty() {
-        #[cfg(feature = "daemon")]
-        if interrupt::InterruptHarness::from_any(harness).is_some()
-            && interrupt::is_interrupt_opted_in(settings)
-        {
-            print!("{{}}");
+    let event = if codewhale {
+        HookEvent::from_codewhale(&codewhale_environment)
+    } else {
+        if input.trim().is_empty() {
+            #[cfg(feature = "daemon")]
+            if interrupt::InterruptHarness::from_any(harness).is_some()
+                && interrupt::is_interrupt_opted_in(settings)
+            {
+                print!("{{}}");
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
+        HookEvent::from_json_str(&input, harness)?
+    };
 
-    let event = HookEvent::from_json_str(&input, harness)?;
     let asks = Asks::of(harness, event.as_ref(), &input);
     let mut prompt_session = None;
     match event {

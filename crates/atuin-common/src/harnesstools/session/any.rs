@@ -9,6 +9,9 @@ use crate::harnesstools::antigravity::session::{
     AntigravityListener, AntigravitySession, AntigravitySessions,
 };
 use crate::harnesstools::ccode::session::{CcodeListener, CcodeSession, CcodeSessions};
+use crate::harnesstools::codewhale::session::{
+    CodewhaleListener, CodewhaleSession, CodewhaleSessions,
+};
 use crate::harnesstools::codex::session::{CodexListener, CodexSession, CodexSessions};
 use crate::harnesstools::copilot::session::{CopilotListener, CopilotSession, CopilotSessions};
 use crate::harnesstools::grok::session::{GrokListener, GrokSession, GrokSessions};
@@ -82,6 +85,7 @@ where
 #[derive(Debug, Clone)]
 pub enum AnySessions {
     Ccode(CcodeSessions),
+    Codewhale(CodewhaleSessions),
     Codex(CodexSessions),
     Copilot(CopilotSessions),
     Grok(GrokSessions),
@@ -136,6 +140,7 @@ where
 #[derive(Debug)]
 pub enum AnyListener {
     Ccode(CcodeListener),
+    Codewhale(CodewhaleListener),
     Codex(CodexListener),
     Copilot(CopilotListener),
     Grok(GrokListener),
@@ -183,6 +188,7 @@ where
 #[derive(Debug)]
 pub enum AnySession {
     Ccode(CcodeSession),
+    Codewhale(CodewhaleSession),
     Codex(CodexSession),
     Copilot(CopilotSession),
     Grok(GrokSession),

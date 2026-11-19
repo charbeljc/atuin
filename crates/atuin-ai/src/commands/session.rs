@@ -1332,7 +1332,7 @@ fn harness_color(harness: HarnessKind) -> Ansi {
     match harness {
         HarnessKind::ClaudeCode => Ansi::Magenta,
         HarnessKind::Codex => Ansi::Green,
-        HarnessKind::Copilot | HarnessKind::Grok => Ansi::Blue,
+        HarnessKind::Copilot | HarnessKind::Grok | HarnessKind::Codewhale => Ansi::Blue,
         HarnessKind::Kiro => Ansi::White,
         HarnessKind::Hermes => Ansi::Yellow,
         HarnessKind::Vibe => Ansi::Red,
@@ -1416,6 +1416,7 @@ pub fn harness_name(harness: HarnessKind) -> &'static str {
         HarnessKind::Pi => "pi",
         HarnessKind::Omp => "omp",
         HarnessKind::Amp => "amp",
+        HarnessKind::Codewhale => "codewhale",
         HarnessKind::Unknown => "unknown",
     }
 }

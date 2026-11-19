@@ -9,6 +9,7 @@ pub mod amp;
 pub mod antigravity;
 pub mod ccode;
 pub mod cli;
+pub mod codewhale;
 pub mod codex;
 pub mod continuation;
 pub mod copilot;
@@ -32,6 +33,7 @@ pub mod vibe;
 use amp::Amp;
 use antigravity::Antigravity;
 use ccode::Ccode;
+use codewhale::Codewhale;
 use codex::Codex;
 use copilot::Copilot;
 use grok::Grok;
@@ -174,6 +176,7 @@ pub enum AnyHarness {
     Amp(Amp),
     ClaudeCode(Ccode),
     Codex(Codex),
+    Codewhale(Codewhale),
     Copilot(Copilot),
     Grok(Grok),
     Hermes(Hermes),
@@ -291,6 +294,7 @@ impl AnyHarness {
             Self::Amp(Amp),
             Self::ClaudeCode(Ccode),
             Self::Codex(Codex),
+            Self::Codewhale(Codewhale),
             Self::Copilot(Copilot),
             Self::Grok(Grok),
             Self::Hermes(Hermes),

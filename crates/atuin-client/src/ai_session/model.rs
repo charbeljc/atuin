@@ -49,6 +49,7 @@ pub enum HarnessKind {
     Hermes = 10,
     Vibe = 11,
     Antigravity = 12,
+    Codewhale = 13,
     /// No harness atuin knows: unstated, or one a newer atuin added, whose records name it.
     #[serde(other)]
     Unknown = 0,
@@ -61,6 +62,7 @@ impl From<&AnyHarness> for HarnessKind {
             AnyHarness::Antigravity(_) => Self::Antigravity,
             AnyHarness::ClaudeCode(_) => Self::ClaudeCode,
             AnyHarness::Codex(_) => Self::Codex,
+            AnyHarness::Codewhale(_) => Self::Codewhale,
             AnyHarness::Copilot(_) => Self::Copilot,
             AnyHarness::Grok(_) => Self::Grok,
             AnyHarness::Hermes(_) => Self::Hermes,
@@ -81,13 +83,15 @@ impl HarnessKind {
     #[must_use]
     pub fn harness(self) -> Option<AnyHarness> {
         use atuin_common::harnesstools::{
-            amp, antigravity, ccode, codex, copilot, grok, hermes, kiro, opencode, pi, vibe,
+            amp, antigravity, ccode, codewhale, codex, copilot, grok, hermes, kiro, opencode, pi,
+            vibe,
         };
         match self {
             Self::Amp => Some(AnyHarness::Amp(amp::Amp)),
             Self::Antigravity => Some(AnyHarness::Antigravity(antigravity::Antigravity)),
             Self::ClaudeCode => Some(AnyHarness::ClaudeCode(ccode::Ccode)),
             Self::Codex => Some(AnyHarness::Codex(codex::Codex)),
+            Self::Codewhale => Some(AnyHarness::Codewhale(codewhale::Codewhale)),
             Self::Copilot => Some(AnyHarness::Copilot(copilot::Copilot)),
             Self::Grok => Some(AnyHarness::Grok(grok::Grok)),
             Self::Hermes => Some(AnyHarness::Hermes(hermes::Hermes)),

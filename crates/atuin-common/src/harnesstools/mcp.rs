@@ -12,6 +12,7 @@ use super::amp::{self, Amp};
 use super::antigravity::Antigravity;
 use super::ccode::Ccode;
 use super::cli::{self, CliError};
+use super::codewhale::{self, Codewhale};
 use super::codex::{self, Codex};
 use super::copilot::{self, Copilot};
 use super::grok::{self, Grok};
@@ -236,6 +237,31 @@ impl InstallMcp for Codex {
 
     async fn uninstall_mcp(&self) -> Result<bool, InstallMcpError> {
         remove_toml_server(&self.mcp_config_path()).await
+    }
+}
+
+impl InstallMcp for Codewhale {
+    fn mcp_config_path(&self) -> PathBuf {
+        codewhale::home().joined("mcp.json")
+    }
+
+    /// Atuin writes Codewhale's config itself instead of running `codewhale mcp add`: the file is
+    /// plain JSON, and `servers` is the object Codewhale loads them from.
+    fn mcp_program(&self) -> Option<&'static str> {
+        None
+    }
+
+    async fn install_mcp(&self) -> Result<(), InstallMcpError> {
+        let server = json!({"command": executable().await?, "args": ["mcp"], "env": {}});
+        add_to_config(&self.mcp_config_path(), json!({}), "servers", server).await
+    }
+
+    async fn has_mcp(&self) -> Result<bool, InstallMcpError> {
+        json_has_server(&self.mcp_config_path(), "servers").await
+    }
+
+    async fn uninstall_mcp(&self) -> Result<bool, InstallMcpError> {
+        remove_from_config(&self.mcp_config_path(), "servers").await
     }
 }
 

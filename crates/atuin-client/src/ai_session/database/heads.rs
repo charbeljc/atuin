@@ -152,7 +152,9 @@ impl Model {
                 beside: false,
             },
             HarnessKind::Opencode => Self::Interleaving,
-            HarnessKind::Unknown => Self::Linear,
+            // Codewhale keeps its transcripts in a shape atuin reads none of yet, so no rows of
+            // it are strung together here.
+            HarnessKind::Codewhale | HarnessKind::Unknown => Self::Linear,
         }
     }
 

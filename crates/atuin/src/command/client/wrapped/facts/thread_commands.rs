@@ -24,6 +24,7 @@ const fn harness_author(harness: HarnessKind) -> Option<&'static str> {
         HarnessKind::Antigravity => Some("antigravity"),
         HarnessKind::ClaudeCode => Some("claude-code"),
         HarnessKind::Codex => Some("codex"),
+        HarnessKind::Codewhale => Some("codewhale"),
         HarnessKind::Copilot => Some("copilot"),
         HarnessKind::Grok => Some("grok"),
         HarnessKind::Hermes => Some("hermes"),
@@ -37,11 +38,12 @@ const fn harness_author(harness: HarnessKind) -> Option<&'static str> {
 }
 
 /// Every harness that has an author.
-const HARNESSES: [HarnessKind; 12] = [
+const HARNESSES: [HarnessKind; 13] = [
     HarnessKind::Amp,
     HarnessKind::Antigravity,
     HarnessKind::ClaudeCode,
     HarnessKind::Codex,
+    HarnessKind::Codewhale,
     HarnessKind::Copilot,
     HarnessKind::Grok,
     HarnessKind::Hermes,

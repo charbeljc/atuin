@@ -80,6 +80,10 @@ pub enum HookEvent {
     },
 }
 
+/// Codewhale's names for its shell tool. A `tool_call_before` and its `tool_call_after` report
+/// the same one.
+const CODEWHALE_SHELL_TOOLS: &[&str] = &["bash", "Bash", "exec_shell"];
+
 impl HookEvent {
     /// Reduce a decoded wire event from `harness` to a [`HookEvent`], or `None` when we don't care
     /// about the given event.
@@ -221,6 +225,73 @@ impl HookEvent {
     }
 }
 
+impl HookEvent {
+    /// The event of a Codewhale hook, which passes a tool call's context in `DEEPSEEK_*`
+    /// environment variables rather than in a payload on stdin. `var` reads one, `None` where it
+    /// is unset or empty.
+    ///
+    /// Whether a call is starting or finishing is what Codewhale says of its result: it sets
+    /// `DEEPSEEK_TOOL_SUCCESS` once the call has returned, and never for one about to run. A
+    /// command Codewhale moved to the background (`DEEPSEEK_TOOL_STATUS=running`) closes its
+    /// entry, as the end it will never report is not known.
+    pub fn from_codewhale(var: &dyn Fn(&str) -> Option<String>) -> Option<Self> {
+        let tool = var("DEEPSEEK_TOOL_NAME")?;
+        if !CODEWHALE_SHELL_TOOLS.contains(&tool.as_str()) {
+            return None;
+        }
+        let session = var("DEEPSEEK_SESSION_ID").filter(|id| !id.is_empty());
+        let call_id = var("DEEPSEEK_TOOL_CALL_ID").filter(|id| !id.is_empty());
+
+        let Some(success) = var("DEEPSEEK_TOOL_SUCCESS") else {
+            // The call is starting, so its arguments are what is about to run.
+            let command = codewhale_command(var)?;
+            let tool_use_id =
+                call_id.or_else(|| Some(correlation_key(session.as_deref()?, command.as_str())))?;
+            return Some(Self::Start {
+                command,
+                intent: None,
+                tool_use_id,
+                cwd: None,
+                at: None,
+            });
+        };
+
+        let receipt = var("DEEPSEEK_TOOL_EXECUTION_RECEIPT")
+            .and_then(|receipt| serde_json::from_str::<serde_json::Value>(&receipt).ok());
+        let tool_use_id = call_id.or_else(|| {
+            let command = receipt.as_ref()?.get("command")?.as_str()?;
+            Some(correlation_key(session.as_deref()?, command))
+        })?;
+
+        if var("DEEPSEEK_TOOL_STATUS").as_deref() == Some("running") {
+            return Some(Self::Cancel { tool_use_id });
+        }
+
+        // Codewhale reports an exit code only for a run that had one: a killed or timed-out
+        // command has none, and the entry of a failed one says so rather than claiming 0.
+        let exit = var("DEEPSEEK_TOOL_EXIT_CODE")
+            .and_then(|code| code.trim().parse::<i64>().ok())
+            .or_else(|| receipt.as_ref().and_then(|receipt| receipt.get("exit_code")?.as_i64()))
+            .or_else(|| (success == "false").then_some(1));
+
+        Some(Self::End {
+            tool_use_id,
+            exit,
+            transcript: None,
+            duration: None,
+        })
+    }
+}
+
+/// The command a Codewhale `tool_call_before` says is about to run, from its tool arguments.
+/// Codewhale keeps only the first 10 000 bytes of them, so a snapshot it cut short is not JSON:
+/// the command it held is then unknown rather than partly read.
+fn codewhale_command(var: &dyn Fn(&str) -> Option<String>) -> Option<NonNulStr> {
+    let args = var("DEEPSEEK_TOOL_ARGS")?;
+    let args: serde_json::Value = serde_json::from_str(&args).ok()?;
+    NonNulStr::new(args.get("command")?.as_str()?.to_owned()).ok()
+}
+
 /// What stands in for a `tool_use_id` an agent (Copilot, Kiro) doesn't send: the session and
 /// the command, which both the start and the end of a call carry. Two identical commands running
 /// at once in one session share a key, and the second to end closes the first's entry. Hermes's
@@ -286,6 +357,169 @@ mod tests {
 
     fn non_nul(s: &str) -> NonNulStr {
         NonNulStr::new(s.to_owned()).unwrap()
+    }
+
+    /// The event Codewhale's variables describe, read as `atuin hook codewhale` reads them.
+    fn codewhale_event(vars: &[(&str, &str)]) -> Option<HookEvent> {
+        let vars: std::collections::HashMap<&str, &str> = vars.iter().copied().collect();
+        HookEvent::from_codewhale(&|name: &str| vars.get(name).map(|value| (*value).to_owned()))
+    }
+
+    /// A shell command Codewhale is about to run, as `tool_call_before` hands it over: the tool,
+    /// the call, the session, and the arguments holding the command.
+    fn codewhale_start() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("DEEPSEEK_TOOL_NAME", "bash"),
+            ("DEEPSEEK_TOOL_CALL_ID", "call-01a19e1c"),
+            ("DEEPSEEK_SESSION_ID", "sess_01a19e1c"),
+            ("DEEPSEEK_WORKSPACE", "/work"),
+            ("DEEPSEEK_TOOL_ARGS", r#"{"command":"ls -la"}"#),
+        ]
+    }
+
+    /// [`codewhale_start`]'s call, as `tool_call_after` hands it over: no arguments, and a result.
+    fn codewhale_end(
+        exit: Option<&'static str>,
+        success: &'static str,
+    ) -> Vec<(&'static str, &'static str)> {
+        let mut vars = vec![
+            ("DEEPSEEK_TOOL_NAME", "bash"),
+            ("DEEPSEEK_TOOL_CALL_ID", "call-01a19e1c"),
+            ("DEEPSEEK_SESSION_ID", "sess_01a19e1c"),
+            ("DEEPSEEK_TOOL_SUCCESS", success),
+        ];
+        if let Some(exit) = exit {
+            vars.push(("DEEPSEEK_TOOL_EXIT_CODE", exit));
+        }
+        vars
+    }
+
+    #[rstest]
+    fn codewhale_records_the_command_about_to_run() {
+        assert_eq!(
+            codewhale_event(&codewhale_start()),
+            Some(HookEvent::Start {
+                command: non_nul("ls -la"),
+                intent: None,
+                tool_use_id: "call-01a19e1c".into(),
+                cwd: None,
+                at: None,
+            })
+        );
+    }
+
+    #[rstest]
+    fn codewhale_records_the_exit_code_it_reports() {
+        assert_eq!(
+            codewhale_event(&codewhale_end(Some("3"), "true")),
+            Some(HookEvent::End {
+                tool_use_id: "call-01a19e1c".into(),
+                exit: Some(3),
+                transcript: None,
+                duration: None,
+            })
+        );
+    }
+
+    /// A run that reported no exit code (killed, timed out, or a shell that could not observe
+    /// one) still failed, and the entry says so rather than claiming 0.
+    #[rstest]
+    fn codewhale_a_failure_without_an_exit_code_exits_one() {
+        assert_eq!(
+            codewhale_event(&codewhale_end(None, "false")),
+            Some(HookEvent::End {
+                tool_use_id: "call-01a19e1c".into(),
+                exit: Some(1),
+                transcript: None,
+                duration: None,
+            })
+        );
+    }
+
+    /// What actually ran is in the execution receipt, which says the exit code where the
+    /// environment leaves it out.
+    #[rstest]
+    fn codewhale_reads_the_exit_code_of_the_execution_receipt() {
+        let mut vars = codewhale_end(None, "false");
+        vars.push(("DEEPSEEK_TOOL_EXECUTION_RECEIPT", r#"{"command":"exit 7","exit_code":7}"#));
+
+        assert_eq!(
+            codewhale_event(&vars),
+            Some(HookEvent::End {
+                tool_use_id: "call-01a19e1c".into(),
+                exit: Some(7),
+                transcript: None,
+                duration: None,
+            })
+        );
+    }
+
+    /// A command moved to the background overran: it runs on, and its end will never be known.
+    #[rstest]
+    fn codewhale_closes_the_entry_of_a_command_moved_to_the_background() {
+        let mut vars = codewhale_end(Some("0"), "true");
+        vars.push(("DEEPSEEK_TOOL_STATUS", "running"));
+
+        assert_eq!(
+            codewhale_event(&vars),
+            Some(HookEvent::Cancel {
+                tool_use_id: "call-01a19e1c".into()
+            })
+        );
+    }
+
+    /// Codewhale sends no call id in some of its paths; the session and the command the receipt
+    /// holds correlate the two halves of the call instead.
+    #[rstest]
+    fn codewhale_correlates_by_the_session_and_the_command_without_a_call_id() {
+        let vars = vec![
+            ("DEEPSEEK_TOOL_NAME", "bash"),
+            ("DEEPSEEK_SESSION_ID", "sess_01a19e1c"),
+            ("DEEPSEEK_TOOL_SUCCESS", "true"),
+            ("DEEPSEEK_TOOL_EXECUTION_RECEIPT", r#"{"command":"cargo test","exit_code":0}"#),
+        ];
+
+        assert_eq!(
+            codewhale_event(&vars),
+            Some(HookEvent::End {
+                tool_use_id: correlation_key("sess_01a19e1c", "cargo test"),
+                exit: Some(0),
+                transcript: None,
+                duration: None,
+            })
+        );
+    }
+
+    #[rstest]
+    // A tool that is not a shell never runs a command to record.
+    #[case::other_tool("read_file", r#"{"path":"README.md"}"#, None)]
+    // Codewhale cuts its argument snapshot at 10 000 bytes, so a command it held in full is
+    // unknown rather than half read.
+    #[case::truncated_arguments("bash", r#"{"command":"echo"#, None)]
+    // A command holding a NUL cannot be recorded as it is, so nothing is.
+    #[case::command_with_nul("bash", r#"{"command":"echo \u0000hi"}"#, None)]
+    #[case::no_arguments("bash", "{}", None)]
+    fn codewhale_records_nothing_it_cannot_read(
+        #[case] tool: &str,
+        #[case] args: &str,
+        #[case] expected: Option<HookEvent>,
+    ) {
+        let vars = [
+            ("DEEPSEEK_TOOL_NAME", tool),
+            ("DEEPSEEK_TOOL_CALL_ID", "call-1"),
+            ("DEEPSEEK_TOOL_ARGS", args),
+        ];
+
+        assert_eq!(codewhale_event(&vars), expected);
+    }
+
+    /// Without a call id, a session, and the command it ran, a result cannot be matched to the
+    /// entry its start opened.
+    #[rstest]
+    fn codewhale_drops_a_result_it_cannot_correlate() {
+        let vars = [("DEEPSEEK_TOOL_NAME", "bash"), ("DEEPSEEK_TOOL_SUCCESS", "true")];
+
+        assert_eq!(codewhale_event(&vars), None);
     }
 
     /// The key the Copilot cases below correlate by.

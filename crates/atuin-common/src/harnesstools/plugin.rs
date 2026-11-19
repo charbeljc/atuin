@@ -212,6 +212,7 @@ impl AnyHarness {
             },
             Self::Amp(_)
             | Self::Antigravity(_)
+            | Self::Codewhale(_)
             | Self::Copilot(_)
             | Self::Grok(_)
             | Self::Hermes(_)
