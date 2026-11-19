@@ -116,7 +116,7 @@ impl AiSessionResume {
             HarnessKind::Antigravity => self.antigravity.as_deref(),
             // Codewhale has no template setting yet: its sessions resume through the plan atuin
             // knows for them.
-            HarnessKind::Codewhale | HarnessKind::Unknown => None,
+            HarnessKind::Codewhale | HarnessKind::Cricket | HarnessKind::Unknown => None,
         }
     }
 }

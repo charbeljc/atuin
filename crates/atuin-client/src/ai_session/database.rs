@@ -1987,6 +1987,7 @@ impl AiSessionDatabase {
             11 => Ok(HarnessKind::Vibe),
             12 => Ok(HarnessKind::Antigravity),
             13 => Ok(HarnessKind::Codewhale),
+            14 => Ok(HarnessKind::Cricket),
             other => Err(DbError::UnknownHarness(other)),
         }
     }

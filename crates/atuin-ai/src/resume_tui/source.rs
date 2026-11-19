@@ -355,6 +355,7 @@ pub fn harness_badge(harness: HarnessKind) -> &'static str {
         HarnessKind::Vibe => "VI",
         HarnessKind::Antigravity => "AG",
         HarnessKind::Codewhale => "CW",
+        HarnessKind::Cricket => "CR",
         HarnessKind::Unknown => "??",
     }
 }
@@ -373,7 +374,7 @@ pub fn harness_arg(harness: HarnessKind) -> Option<&'static str> {
         HarnessKind::Hermes => Some("hermes"),
         HarnessKind::Vibe => Some("vibe"),
         HarnessKind::Antigravity => Some("antigravity"),
-        HarnessKind::Amp | HarnessKind::Codewhale | HarnessKind::Unknown => None,
+        HarnessKind::Amp | HarnessKind::Codewhale | HarnessKind::Cricket | HarnessKind::Unknown => None,
     }
 }
 
@@ -393,6 +394,7 @@ pub fn harness_label(harness: HarnessKind) -> &'static str {
         HarnessKind::Vibe => "Mistral Vibe",
         HarnessKind::Antigravity => "Antigravity",
         HarnessKind::Codewhale => "Codewhale",
+        HarnessKind::Cricket => "Cricket",
         HarnessKind::Unknown => "unknown",
     }
 }

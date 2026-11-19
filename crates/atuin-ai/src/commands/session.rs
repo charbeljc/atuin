@@ -180,6 +180,7 @@ pub enum HarnessArg {
     ClaudeCode,
     Codex,
     Copilot,
+    Cricket,
     #[value(alias = "grok-build")]
     #[serde(alias = "grok-build")]
     Grok,
@@ -207,6 +208,7 @@ impl From<HarnessArg> for HarnessKind {
             HarnessArg::ClaudeCode => Self::ClaudeCode,
             HarnessArg::Codex => Self::Codex,
             HarnessArg::Copilot => Self::Copilot,
+            HarnessArg::Cricket => Self::Cricket,
             HarnessArg::Grok => Self::Grok,
             HarnessArg::Hermes => Self::Hermes,
             HarnessArg::Kiro => Self::Kiro,
@@ -1331,7 +1333,7 @@ async fn push(client: &mut AiClient, harness: HarnessKind, session: String) -> R
 fn harness_color(harness: HarnessKind) -> Ansi {
     match harness {
         HarnessKind::ClaudeCode => Ansi::Magenta,
-        HarnessKind::Codex => Ansi::Green,
+        HarnessKind::Codex | HarnessKind::Cricket => Ansi::Green,
         HarnessKind::Copilot | HarnessKind::Grok | HarnessKind::Codewhale => Ansi::Blue,
         HarnessKind::Kiro => Ansi::White,
         HarnessKind::Hermes => Ansi::Yellow,
@@ -1407,6 +1409,7 @@ pub fn harness_name(harness: HarnessKind) -> &'static str {
         HarnessKind::ClaudeCode => "claude-code",
         HarnessKind::Codex => "codex",
         HarnessKind::Copilot => "copilot",
+        HarnessKind::Cricket => "cricket",
         HarnessKind::Grok => "grok",
         HarnessKind::Kiro => "kiro",
         HarnessKind::Hermes => "hermes",
@@ -1746,11 +1749,10 @@ mod tests {
         };
         let half = PUSH_BATCH / 2;
         assert_eq!(sizes(vec![line(half), line(half), line(1)]), [vec![half, half], vec![1]]);
-        assert_eq!(sizes(vec![line(1), line(PUSH_BATCH * 3), line(1)]), [
-            vec![1],
-            vec![PUSH_BATCH * 3],
-            vec![1]
-        ]);
+        assert_eq!(
+            sizes(vec![line(1), line(PUSH_BATCH * 3), line(1)]),
+            [vec![1], vec![PUSH_BATCH * 3], vec![1]]
+        );
     }
 
     fn handle(harness: HarnessKind, id: &str) -> HarnessSession {
@@ -1875,17 +1877,23 @@ mod tests {
 
         let cli = <Cli as clap::Parser>::try_parse_from(["threads", "import", "--harness", name])
             .unwrap();
-        assert!(matches!(cli.cmd, Cmd::Import {
-            harness: Some(HarnessArg::ClaudeCode),
-            ..
-        }));
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Import {
+                harness: Some(HarnessArg::ClaudeCode),
+                ..
+            }
+        ));
         let cli =
             <Cli as clap::Parser>::try_parse_from(["threads", "search", "--harness", name, "q"])
                 .unwrap();
-        assert!(matches!(cli.cmd, Cmd::Search {
-            harness: Some(HarnessArg::ClaudeCode),
-            ..
-        }));
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Search {
+                harness: Some(HarnessArg::ClaudeCode),
+                ..
+            }
+        ));
         let from_tool: HarnessArg = serde_json::from_value(json!(name)).unwrap();
         assert_eq!(from_tool, HarnessArg::ClaudeCode);
 
@@ -2056,9 +2064,10 @@ mod tests {
     fn tail_render_strips_control_chars_from_tool_name_and_role_label() {
         // The tail view prints the captured tool-call name and free-form role label directly; a
         // recorded session must not smuggle terminal escapes through either sink.
-        let m = msg(Role::Other("dev\x1b[31mil".to_owned()), vec![tool_call(
-            "run\x1b]0;pwned\x07 now",
-        )]);
+        let m = msg(
+            Role::Other("dev\x1b[31mil".to_owned()),
+            vec![tool_call("run\x1b]0;pwned\x07 now")],
+        );
 
         let summary = message_summary(&m).expect("a tool call yields a summary");
         // render(false) omits our own colour codes, so any control char left is from the payload.

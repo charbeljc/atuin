@@ -50,6 +50,7 @@ pub enum HarnessKind {
     Vibe = 11,
     Antigravity = 12,
     Codewhale = 13,
+    Cricket = 14,
     /// No harness atuin knows: unstated, or one a newer atuin added, whose records name it.
     #[serde(other)]
     Unknown = 0,
@@ -93,6 +94,7 @@ impl HarnessKind {
             Self::Codex => Some(AnyHarness::Codex(codex::Codex)),
             Self::Codewhale => Some(AnyHarness::Codewhale(codewhale::Codewhale)),
             Self::Copilot => Some(AnyHarness::Copilot(copilot::Copilot)),
+            Self::Cricket => None,
             Self::Grok => Some(AnyHarness::Grok(grok::Grok)),
             Self::Hermes => Some(AnyHarness::Hermes(hermes::Hermes)),
             Self::Kiro => Some(AnyHarness::Kiro(kiro::Kiro)),
@@ -990,10 +992,13 @@ mod tests {
         let written = [&body[..at], &newer, &body[at + known.len()..]].concat();
 
         let back: Message = rmp_serde::from_slice(&written).unwrap();
-        assert_eq!(back, Message {
-            parent_kind: None,
-            ..msg
-        });
+        assert_eq!(
+            back,
+            Message {
+                parent_kind: None,
+                ..msg
+            }
+        );
     }
 
     #[rstest]
