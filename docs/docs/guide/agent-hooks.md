@@ -1,6 +1,6 @@
 # AI Agent Hooks
 
-Atuin can capture commands run by AI coding agents (like Claude Code, Codex, Copilot, Grok Build, Hermes Agent, Kiro CLI, opencode, pi, and omp) alongside your regular shell history. Atuin tags each command with the agent that ran it, so you can filter your history by author.
+Atuin can capture commands run by AI coding agents (like Claude Code, Codewhale, Codex, Copilot, Grok Build, Hermes Agent, Kiro CLI, opencode, pi, and omp) alongside your regular shell history. Atuin tags each command with the agent that ran it, so you can filter your history by author.
 
 ## Quick Start
 
@@ -10,7 +10,7 @@ Install hooks for your agents:
 atuin setup --only --agent-history
 ```
 
-This installs hooks for every coding agent that setup finds on this machine. An agent counts when its program is in your `PATH` or it has sessions here. To pick the agents, name them with `--agents`, as `atuin setup --only --agent-history --agents codex,claude-code`; the setup screen lists them under Connected agents, each of which gets its hooks and Atuin's [MCP server](../ai/mcp.md). Amp, Kiro, opencode, pi and omp load hooks only as they start, so setup tells you to restart them. `atuin setup` without `--only` offers the same, among its other choices.
+This installs hooks for every coding agent that setup finds on this machine. An agent counts when its program is in your `PATH` or it has sessions here. To pick the agents, name them with `--agents`, as `atuin setup --only --agent-history --agents codex,claude-code`; the setup screen lists them under Connected agents, each of which gets its hooks and Atuin's [MCP server](../ai/mcp.md). Amp, Codewhale, Kiro, opencode, pi and omp load hooks only as they start, so setup tells you to restart them. `atuin setup` without `--only` offers the same, among its other choices.
 
 That's it. Commands your agents run will now appear in your Atuin history, tagged with the agent's name.
 
@@ -29,6 +29,7 @@ When setup installs an agent's hooks, it writes the agent's config file or exten
 | Amp | `~/.config/amp/plugins/atuin.ts` |
 | Claude Code | `~/.claude/settings.json` |
 | Codex | `$CODEX_HOME/hooks.json` (by default `~/.codex/hooks.json`), trusted in `$CODEX_HOME/config.toml` |
+| Codewhale | `$CODEWHALE_HOME/config.toml` (by default `~/.codewhale/config.toml`) |
 | Copilot | `$COPILOT_HOME/hooks/atuin.json` (by default `~/.copilot/hooks/atuin.json`) |
 | Grok Build | `$GROK_HOME/hooks/atuin.json` (by default `~/.grok/hooks/atuin.json`) |
 | Hermes Agent | `plugins/atuin/` in the Hermes home that `hermes` uses (by default `~/.hermes/plugins/atuin/`), enabled in its `config.yaml` |
@@ -78,7 +79,7 @@ atuin search -- ''
 atuin search --author '$all-agent' -- ''
 ```
 
-Currently recognized agent names are: `amp`, `claude-code`, `codex`, `copilot`, `grok`, `hermes`, `kiro`, `omp`, `opencode`, and `pi`.
+Currently recognized agent names are: `amp`, `claude-code`, `codewhale`, `codex`, `copilot`, `grok`, `hermes`, `kiro`, `omp`, `opencode`, and `pi`.
 
 ## Supported Agents
 
@@ -101,6 +102,16 @@ The install adds hook entries to `~/.claude/settings.json`. Claude Code calls `a
 The install adds hook entries to `$CODEX_HOME/hooks.json` (by default `~/.codex/hooks.json`). Codex calls `atuin hook codex` on each Bash tool use matching `^Bash$`.
 
 Codex 0.160 and later only run hooks you have trusted, so the install also records Atuin's hooks as trusted in `$CODEX_HOME/config.toml` (`[hooks.state]` entries). It trusts only Atuin's own hooks, as installed, and leaves your other hooks and settings as they are. If you installed the hooks with an earlier version of Atuin, run `atuin setup --only --agent-history` again to trust them.
+
+### Codewhale
+
+The install adds two hook entries to `$CODEWHALE_HOME/config.toml` (by default `~/.codewhale/config.toml`), one for the start of a shell call and one for its end. Both run `atuin hook codewhale`, matched to Codewhale's `bash` tool, which also covers its `Bash` and `exec_shell` spellings.
+
+Codewhale passes a hook its context in `DEEPSEEK_*` environment variables rather than on `stdin`: the command about to run is in `DEEPSEEK_TOOL_ARGS`, and a call that has finished says its exit code, its success, and what actually ran. Atuin reads them to record each command with author `codewhale`.
+
+The hook entries share your config with every other hook, so the install rewrites Atuin's two entries and leaves the rest of the file as it is. Your hooks, comments and settings stay where they are. Codewhale reads its config when a session starts, so restart any Codewhale already running. Hooks run only while `[hooks] enabled` is not `false` in that file.
+
+A command whose exit code Codewhale never saw (it was killed, or timed out) is recorded with exit code `1` when Codewhale says the call failed. A command Codewhale moved to the background is dropped once the call reports it still running, so nothing is left recorded with an end that never comes.
 
 ### Copilot
 
@@ -184,6 +195,9 @@ cat ~/.claude/settings.json | grep atuin
 
 # Codex
 cat ~/.codex/hooks.json | grep atuin
+
+# Codewhale
+cat ~/.codewhale/config.toml | grep atuin
 
 # Hermes Agent
 hermes plugins list
