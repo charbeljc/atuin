@@ -27,9 +27,9 @@ pub(crate) fn config_path(home: &Path) -> PathBuf {
     home.join("config.toml")
 }
 
-/// Why atuin can't read or write Codewhale's sessions yet: it records their commands as history
-/// through its hooks, and reads nothing of the transcripts the harness keeps.
-pub(crate) const NO_SESSIONS: &str = "atuin does not read Codewhale's sessions yet";
+/// Why atuin can't write a Codewhale session back: it reads the snapshots the harness saves (see
+/// [`session`]), but writes none of them, so a continuation or a fork has nowhere to land.
+pub(crate) const NO_WRITER: &str = "atuin does not write Codewhale's sessions yet";
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Codewhale;

@@ -33,9 +33,8 @@ const HOOKS_NOT_A_TABLE: InstallHookError =
     InstallHookError::Malformed("`hooks` in Codewhale's config.toml is not a table");
 
 /// `hooks.hooks` as the list of entries Codewhale loads, made where there is none.
-const ENTRIES_NOT_A_LIST: InstallHookError = InstallHookError::Malformed(
-    "`hooks.hooks` in Codewhale's config.toml is not an array of tables",
-);
+const ENTRIES_NOT_A_LIST: InstallHookError =
+    InstallHookError::Malformed("`hooks.hooks` in Codewhale's config.toml is not a list of tables");
 
 /// Install atuin's hooks in the Codewhale config at `config`, running `executable` (atuin, by
 /// absolute path: Codewhale does not run hooks with the user's shell `PATH`), and return that
@@ -68,7 +67,8 @@ pub async fn has(config: &Path) -> Result<bool, InstallHookError> {
     let Some(mut doc) = read(config).await? else {
         return Ok(false);
     };
-    Ok(entries(&mut doc)?.iter().any(is_atuins))
+    let (entries, _) = read_entries(&mut doc)?;
+    Ok(entries.iter().any(is_atuins))
 }
 
 /// Remove atuin's entries from the config at `config`, keeping every other entry as it was, and
@@ -77,17 +77,13 @@ pub async fn uninstall(config: &Path) -> Result<bool, InstallHookError> {
     let Some(mut doc) = read(config).await? else {
         return Ok(false);
     };
-    let current: Vec<Table> = entries(&mut doc)?.iter().cloned().collect();
+    let (current, style) = read_entries(&mut doc)?;
     let kept: Vec<Table> = current.iter().filter(|hook| !is_atuins(hook)).cloned().collect();
     if kept.len() == current.len() {
         return Ok(false);
     }
 
-    let mut tables = toml_edit::ArrayOfTables::new();
-    for table in kept {
-        tables.push(table);
-    }
-    *entries_item(&mut doc)? = Item::ArrayOfTables(tables);
+    write_entries(&mut doc, style, kept)?;
     tokio::fs::write(config, doc.to_string()).await?;
 
     Ok(true)
@@ -107,21 +103,74 @@ async fn read(config: &Path) -> Result<Option<DocumentMut>, InstallHookError> {
 /// Add atuin's entries to `doc`, replacing whichever it holds, and say whether that changed it.
 fn install_into(doc: &mut DocumentMut, command: &str) -> Result<bool, InstallHookError> {
     let before = doc.to_string();
-    let current: Vec<Table> = entries(doc)?.iter().cloned().collect();
+    let (current, style) = read_entries(doc)?;
     let installed = with_atuins(current, command);
 
-    let mut tables = toml_edit::ArrayOfTables::new();
-    for table in installed {
-        tables.push(table);
-    }
-    *entries_item(doc)? = Item::ArrayOfTables(tables);
+    write_entries(doc, style, installed)?;
 
     Ok(doc.to_string() != before)
 }
 
-/// The `[[hooks.hooks]]` entries of `doc`.
-fn entries(doc: &mut DocumentMut) -> Result<&mut toml_edit::ArrayOfTables, InstallHookError> {
-    entries_item(doc)?.as_array_of_tables_mut().ok_or(ENTRIES_NOT_A_LIST)
+/// How a config writes `hooks.hooks`: as `[[hooks.hooks]]` sections, as one inline array, or not
+/// at all (the first, when atuin adds it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Style {
+    Sections,
+    Inline,
+    Absent,
+}
+
+/// The `hooks.hooks` entries of `doc`, and how the file writes them.
+fn read_entries(doc: &mut DocumentMut) -> Result<(Vec<Table>, Style), InstallHookError> {
+    let Some(hooks) = doc.get_mut("hooks") else {
+        return Ok((Vec::new(), Style::Absent));
+    };
+    let hooks = hooks.as_table_like_mut().ok_or(HOOKS_NOT_A_TABLE)?;
+    let Some(entries) = hooks.get_mut("hooks") else {
+        return Ok((Vec::new(), Style::Absent));
+    };
+    if let Some(tables) = entries.as_array_of_tables() {
+        return Ok((tables.iter().cloned().collect(), Style::Sections));
+    }
+    let Item::Value(Value::Array(array)) = entries else {
+        return Err(ENTRIES_NOT_A_LIST);
+    };
+    let mut tables = Vec::with_capacity(array.len());
+    for value in array.iter() {
+        let Some(inline) = value.as_inline_table() else {
+            return Err(ENTRIES_NOT_A_LIST);
+        };
+        tables.push(inline.clone().into_table());
+    }
+    Ok((tables, Style::Inline))
+}
+
+/// Write `entries` into `doc`'s `hooks.hooks`, in the style the file already wrote them in.
+fn write_entries(
+    doc: &mut DocumentMut,
+    style: Style,
+    entries: Vec<Table>,
+) -> Result<(), InstallHookError> {
+    let item = match style {
+        Style::Inline => {
+            let mut array = toml_edit::Array::new();
+            for table in entries {
+                array.push(Value::InlineTable(table.into_inline_table()));
+            }
+            Item::Value(Value::Array(array))
+        }
+        // The reader template's shape, which atuin adds where the file named no entries.
+        Style::Sections | Style::Absent => {
+            let mut tables = toml_edit::ArrayOfTables::new();
+            for table in entries {
+                tables.push(table);
+            }
+            Item::ArrayOfTables(tables)
+        }
+    };
+    *entries_item(doc)? = item;
+
+    Ok(())
 }
 
 /// The `hooks.hooks` item of `doc`, made empty where there is none.
@@ -349,5 +398,80 @@ command = "atuin hook codewhale"
         let hooks = doc["hooks"]["hooks"].as_array_of_tables().unwrap();
         let command = hooks.get(0).unwrap()["command"].as_str();
         assert_eq!(command, Some(r#""/opt/Atuin's bin/atuin" hook codewhale"#));
+    }
+
+    /// Codewhale writes its hooks as one inline array in some configs. Atuin adds its own in
+    /// that style rather than turning the file into sections.
+    #[rstest]
+    #[tokio::test]
+    async fn an_inline_list_keeps_its_style() {
+        let home = tempfile::tempdir().unwrap();
+        let config = super::super::config_path(home.path());
+        std::fs::write(
+            &config,
+            "hooks = { hooks = [ { name = \"mine\", event = \"turn_end\", command = \"say done\" \
+             } ] }\n",
+        )
+        .unwrap();
+
+        install(&config, Path::new("/opt/atuin/bin/atuin")).await.unwrap();
+
+        let doc = read(&config);
+        let hooks = doc["hooks"]["hooks"].as_array().expect("still one inline array");
+        assert_eq!(hooks.len(), 3);
+        assert_eq!(
+            hooks
+                .get(0)
+                .and_then(|hook| hook.as_inline_table())
+                .and_then(|table| table.get("name"))
+                .and_then(|value| value.as_str()),
+            Some("mine")
+        );
+        let events: Vec<_> = hooks
+            .iter()
+            .skip(1)
+            .map(|hook| {
+                hook.as_inline_table()
+                    .and_then(|table| table.get("event"))
+                    .and_then(|value| value.as_str())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(events, ["tool_call_before", "tool_call_after"]);
+        assert!(has(&config).await.unwrap());
+    }
+
+    /// `has` reads what `install` wrote; `uninstall` takes atuin's entries back out and leaves
+    /// the user's.
+    #[rstest]
+    #[tokio::test]
+    async fn has_reads_what_install_wrote_and_uninstall_takes_it_back() {
+        let home = tempfile::tempdir().unwrap();
+        let config = super::super::config_path(home.path());
+        std::fs::write(
+            &config,
+            "hooks = { hooks = [ { name = \"mine\", event = \"turn_end\", command = \"say done\" \
+             } ] }\n",
+        )
+        .unwrap();
+
+        assert!(!has(&config).await.unwrap(), "the user's entry is not atuin's");
+        install(&config, Path::new("/opt/atuin/bin/atuin")).await.unwrap();
+        assert!(has(&config).await.unwrap());
+
+        assert!(uninstall(&config).await.unwrap());
+        assert!(!has(&config).await.unwrap());
+        assert!(!uninstall(&config).await.unwrap(), "nothing left to take out");
+        let doc = read(&config);
+        let hooks = doc["hooks"]["hooks"].as_array().unwrap();
+        assert_eq!(hooks.len(), 1, "the user's entry stays");
+        assert_eq!(
+            hooks
+                .get(0)
+                .and_then(|hook| hook.as_inline_table())
+                .and_then(|table| table.get("name"))
+                .and_then(|value| value.as_str()),
+            Some("mine")
+        );
     }
 }

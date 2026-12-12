@@ -104,15 +104,12 @@ fn codewhale_environment(name: &str) -> Option<String> {
 #[instrument(level = "trace", skip_all, err(level = "debug"))]
 async fn handle(agent_name: &str, settings: &Arc<Settings>) -> Result<()> {
     let harness = AnyHarness::from_name(agent_name)?;
-    // Codewhale hands the event over in the environment, not on stdin: what it writes there is
-    // a document atuin reads nothing of (see `HookEvent::from_codewhale`).
-    let codewhale = harness.name() == "codewhale";
-
     // Read whatever the hook is skipped for, so the agent's write of the event never fails.
+    // Codewhale hands the event over in the environment (see `HookEvent::from_codewhale`); what
+    // it writes on stdin, if anything, is read and unused, so that its write never blocks or
+    // fails either.
     let mut input = String::new();
-    if !codewhale {
-        std::io::stdin().read_to_string(&mut input)?;
-    }
+    std::io::stdin().read_to_string(&mut input)?;
 
     // Never recurse or pollute history when invoked inside a background judge subprocess!
     #[cfg(feature = "daemon")]
@@ -127,7 +124,7 @@ async fn handle(agent_name: &str, settings: &Arc<Settings>) -> Result<()> {
         return Ok(());
     };
 
-    let event = if codewhale {
+    let event = if harness.name() == "codewhale" {
         HookEvent::from_codewhale(&codewhale_environment)
     } else {
         if input.trim().is_empty() {

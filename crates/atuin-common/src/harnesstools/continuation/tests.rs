@@ -10,6 +10,8 @@ use crate::harnesstools::antigravity::Antigravity;
 use crate::harnesstools::antigravity::session::AntigravitySession;
 use crate::harnesstools::ccode::Ccode;
 use crate::harnesstools::ccode::session::{CcodeMessage, CcodeSession};
+use crate::harnesstools::codewhale::Codewhale;
+use crate::harnesstools::codewhale::session::CodewhaleSession;
 use crate::harnesstools::codex::Codex;
 use crate::harnesstools::codex::session::CodexSession;
 use crate::harnesstools::copilot::Copilot;
@@ -28,7 +30,7 @@ use crate::harnesstools::session::{Session, SessionId, ToolCallId, ToolResult, T
 use crate::harnesstools::vibe::Vibe;
 use crate::harnesstools::vibe::session::VibeSession;
 use crate::harnesstools::{
-    antigravity, ccode, codex, copilot, grok, hermes, kiro, opencode, pi, vibe,
+    antigravity, ccode, codewhale, codex, copilot, grok, hermes, kiro, opencode, pi, vibe,
 };
 use crate::path::PathBufExt as _;
 use crate::sync::BlockingPool;
@@ -36,6 +38,7 @@ use crate::sync::BlockingPool;
 pub const ANTIGRAVITY: AnyHarness = AnyHarness::Antigravity(Antigravity);
 pub const CLAUDE: AnyHarness = AnyHarness::ClaudeCode(Ccode);
 pub const CODEX: AnyHarness = AnyHarness::Codex(Codex);
+pub const CODWEHALE: AnyHarness = AnyHarness::Codewhale(Codewhale);
 pub const COPILOT: AnyHarness = AnyHarness::Copilot(Copilot);
 pub const GROK: AnyHarness = AnyHarness::Grok(Grok);
 pub const HERMES: AnyHarness = AnyHarness::Hermes(Hermes);
@@ -123,7 +126,18 @@ async fn read(source: AnyHarness) -> RehydrateSession {
             let lines: Vec<_> = session.read().try_collect().await.unwrap();
             session_of(vibe::session::tests::FIXTURE_ID, rows_of(&lines))
         }
-        AnyHarness::Codewhale(_) => unreachable!("atuin reads no Codewhale transcript"),
+        AnyHarness::Codewhale(_) => {
+            let id = "sess_01a19e1c";
+            let lines: Vec<_> = CodewhaleSession::open(
+                SessionId::from(id.to_owned()),
+                fixture("codewhale/ping.json"),
+            )
+            .read()
+            .try_collect()
+            .await
+            .unwrap();
+            session_of(id, rows_of(&lines))
+        }
         AnyHarness::Hermes(_) => {
             let dir = tempfile::tempdir().unwrap();
             let db = hermes::session::tests::probe_store(dir.path()).await;

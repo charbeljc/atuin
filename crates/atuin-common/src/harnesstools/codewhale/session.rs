@@ -28,12 +28,18 @@
 //! the file still holds is the same message it was taken after), and Codewhale rewriting a
 //! snapshot drops nothing behind the resume point, so a read resumes in place; a snapshot whose
 //! message at the checkpoint's index no longer is that row reads from the start, as the
-//! contract says.
+//! contract says. A row of the reader's own (see the title below) sits past the last message.
+//!
+//! **Following.** The daemon hands a snapshot written again to a new read. That read goes on from
+//! the message it last yielded, which the file still holds at its index, and yields only what
+//! the file gained; one whose row at that position is no longer the one it read stores nothing
+//! past it, and starts over instead.
 //!
 //! **Titles.** `metadata.title` is the session's name ("New Session" until Codewhale generates
 //! one). The reader yields it as a synthetic row of its own whenever it changed — a
 //! [`TitleSource::Generated`] title when the file was written, and the same content-addressed
-//! row on every re-read, as the reader template does.
+//! row on every re-read, as the reader template does. It closes the read, past the messages it
+//! names, so a checkpoint taken at it leaves no message behind it.
 //!
 //! **No usage per call.** The file records no per-message token counts; `metadata.total_tokens`
 //! is the session's aggregate, which the reader leaves out (a per-row `Usage` would count the
@@ -442,29 +448,6 @@ impl CodewhaleSession {
         let title = metadata.get("title").and_then(Value::as_str).filter(|title| !title.is_empty());
 
         let mut rows = Vec::with_capacity(messages.len() + 1);
-        // The title row first, as the reader template yields it: the name the file gives, under
-        // a content-addressed id so every re-read resolves to the row already stored.
-        if let Some(title) = title {
-            let change = TitleChange::new(TitleSource::Generated, title);
-            let id = format!(
-                "{SYNTHETIC}title-{:016x}",
-                xxhash_rust::xxh3::xxh3_64(change.text.as_deref().unwrap_or_default().as_bytes())
-            );
-            rows.push(CodewhaleMessage {
-                id: Some(MessageId::from(id)),
-                index: None,
-                parent_row: None,
-                role: Role::System,
-                content: Vec::new(),
-                model: model.clone(),
-                provider: provider.clone(),
-                turn_id: None,
-                stop_reason: None,
-                title: Some(change),
-                at: stamped_at,
-                cwd: cwd.clone(),
-            });
-        }
 
         // A turn's rows belong to one model call; the file names no turn, so the reader keys
         // one on the run of assistant rows it sits in.
@@ -543,6 +526,31 @@ impl CodewhaleSession {
             }
         }
 
+        // The title row closes the read, under a content-addressed id so every re-read resolves
+        // to the row already stored. It sits past every message: a checkpoint taken at it then
+        // names a position no message is behind, so a read resumed from it skips none.
+        if let Some(title) = title {
+            let change = TitleChange::new(TitleSource::Generated, title);
+            let id = format!(
+                "{SYNTHETIC}title-{:016x}",
+                xxhash_rust::xxh3::xxh3_64(change.text.as_deref().unwrap_or_default().as_bytes())
+            );
+            rows.push(CodewhaleMessage {
+                id: Some(MessageId::from(id)),
+                index: None,
+                parent_row: None,
+                role: Role::System,
+                content: Vec::new(),
+                model: model.clone(),
+                provider: provider.clone(),
+                turn_id: None,
+                stop_reason: None,
+                title: Some(change),
+                at: stamped_at,
+                cwd: cwd.clone(),
+            });
+        }
+
         Ok(Snapshot {
             rows,
             messages_len: messages.len(),
@@ -551,16 +559,21 @@ impl CodewhaleSession {
 
     /// The messages of the snapshot from index `start`, each with the checkpoint just past it,
     /// following the file when `changes` is given. `over` says a read that was handed a
-    /// checkpoint whose message the file no longer holds started over instead.
+    /// checkpoint whose message the file no longer holds started over instead; `digest` is that
+    /// checkpoint's, checked against the row it names before the read goes on from it.
     fn messages_at(
         self,
         start: usize,
         mut over: bool,
+        mut digest: Option<u64>,
     ) -> impl Stream<Item = Result<(Checkpoint, CodewhaleMessage), MessageError>> + Send + 'static
     {
         async_stream::stream! {
             let mut changes = self.changes.clone();
             let mut start = start;
+            // The message row this read stopped at: a snapshot written again reads on from it
+            // only while it still holds that row at that index.
+            let mut reached: Option<(usize, String)> = None;
             loop {
                 let snapshot = match self.read_snapshot() {
                     Ok(snapshot) => snapshot,
@@ -577,6 +590,40 @@ impl CodewhaleSession {
                         continue;
                     }
                 };
+
+                // Where this read may go on from: past a checkpoint's row while the file still
+                // holds it there, and past what a previous read of the file yielded while the
+                // row it stopped at is still the one at its index. What the file dropped, moved
+                // or rewrote is read again from its start, as the checkpoint contract says.
+                let messages_len = snapshot.messages_len;
+                let held = match (&reached, start) {
+                    (_, 0) => true,
+                    (Some((index, id)), _) => {
+                        snapshot.rows.iter().find(|row| row.index == Some(*index)).and_then(|row| {
+                            row.id().map(|id| id.to_string())
+                        }).as_deref() == Some(id.as_str())
+                    }
+                    (None, at) => digest.is_some_and(|digest| {
+                        // A message row's checkpoint names its index; a reader-named row's (the
+                        // title, a failed turn) sits past the last message, and names one of
+                        // those rows instead.
+                        let named = if at < messages_len {
+                            snapshot.rows.iter().find(|row| row.index == Some(at))
+                        } else {
+                            snapshot.rows.iter().find(|row| row.index.is_none())
+                        };
+                        named
+                            .and_then(|row| row.id().map(|id| id.to_string()))
+                            .is_some_and(|id| xxhash_rust::xxh3::xxh3_64(id.as_bytes()) == digest)
+                    }),
+                };
+                if !held {
+                    start = 0;
+                    over = true;
+                    reached = None;
+                }
+                digest = None;
+
                 for row in snapshot
                     .rows
                     .into_iter()
@@ -595,24 +642,25 @@ impl CodewhaleSession {
                         .unwrap_or_default();
                     let checkpoint = match row.index {
                         Some(index) => Checkpoint::new(index as u64, id.as_bytes()),
-                        None => Checkpoint::new(
-                            (snapshot.messages_len.saturating_sub(1)) as u64,
-                            id.as_bytes(),
-                        ),
+                        None => Checkpoint::new(messages_len as u64, id.as_bytes()),
                     };
+                    if let Some(index) = row.index {
+                        reached = Some((index, id));
+                    }
                     yield Ok((checkpoint.started_over(over), row));
                 }
                 // A one-shot read ends here; a followed one waits for the next write and reads
-                // again, from the start (a snapshot is rewritten whole: its earlier rows do not
-                // go away, but its checkpoint-time rows may have moved).
+                // on from the file's end, as the messages it held are stored. A snapshot
+                // rewritten so that it no longer holds the row this read stopped at starts
+                // over above, on the read that follows.
                 let Some(watch) = changes.as_mut() else {
                     return;
                 };
                 if watch.changed().await.is_err() {
                     return;
                 }
-                start = 0;
-                over = true;
+                start = messages_len;
+                over = false;
             }
         }
     }
@@ -630,13 +678,13 @@ impl Session for CodewhaleSession {
         from: Option<Checkpoint>,
     ) -> impl Stream<Item = Result<(Checkpoint, CodewhaleMessage), MessageError>> + Send + 'static
     {
-        // A checkpoint's position is a message index (see the module docs). One that names a
-        // row the file still holds at that index reads on from there; one that names a row the
-        // file dropped (Codewhale rewrote its snapshot short) reads from the start, as the
+        // A checkpoint's position is a message index (see the module docs). Its digest says
+        // which row that is: one the file no longer holds there reads from the start, as the
         // contract says.
         let start = from.map(|from| usize::try_from(from.at).unwrap_or(usize::MAX)).unwrap_or(0);
         let over = from.is_some() && start == 0;
-        self.messages_at(start, over)
+        let digest = from.filter(|_| start > 0).map(|from| from.digest);
+        self.messages_at(start, over, digest)
     }
 
     fn read(&self) -> impl Stream<Item = Result<CodewhaleMessage, MessageError>> + Send + 'static {
@@ -646,7 +694,7 @@ impl Session for CodewhaleSession {
             path: self.path.clone(),
             changes: None,
         };
-        clone.messages_at(0, false).map(|item| item.map(|(_, message)| message))
+        clone.messages_at(0, false, None).map(|item| item.map(|(_, message)| message))
     }
 
     /// Once the snapshot changes after `since`; `None` once the watch has ended.
@@ -811,15 +859,18 @@ mod tests {
         let root = root_with("1a7db9b1", PING);
         let messages = read_all(root.path(), "1a7db9b1").await;
         let ids: Vec<String> = messages.iter().map(|m| m.id().unwrap().to_string()).collect();
-        assert_eq!(&ids[1..5], ["e0", "e1", "e2", "e3"], "the journal's own ids");
+        assert_eq!(&ids[0..4], ["e0", "e1", "e2", "e3"], "the journal's own ids");
         // The conversation rows chain among themselves; the title row beside them names none.
-        for (later, earlier) in ids.iter().skip(2).zip(ids.iter().skip(1)) {
-            let parent = messages
-                .iter()
-                .find(|m| m.id().map(|id| id.to_string()).as_deref() == Some(later.as_str()))
-                .and_then(|m| m.parent_id())
-                .map(|p| p.to_string());
-            assert_eq!(parent.as_deref(), Some(earlier.as_str()));
+        for pair in messages.windows(2) {
+            let (earlier, later) = (&pair[0], &pair[1]);
+            if later.title().is_some() {
+                assert_eq!(later.parent_id(), None, "the title row sits beside the tree");
+                continue;
+            }
+            assert_eq!(
+                later.parent_id().map(|id| id.to_string()),
+                earlier.id().map(|id| id.to_string()),
+            );
         }
         // Every row is stamped with the session's `updated_at`, the closest the file says.
         for message in &messages {
@@ -853,10 +904,11 @@ mod tests {
         assert_eq!(titled[0].text.as_deref(), Some("ping"));
         // A content-addressed id: reading again resolves to the same row.
         let again = read_all(root.path(), "1a7db9b1").await;
-        assert_eq!(again[0].id(), messages[0].id());
-        assert!(again[0].id().unwrap().as_ref().starts_with(SYNTHETIC));
+        let (before, after) = (messages.last().unwrap(), again.last().unwrap());
+        assert_eq!(after.id(), before.id());
+        assert!(after.id().unwrap().as_ref().starts_with(SYNTHETIC));
         // The title row sits beside the tree: it names no parent.
-        assert_eq!(messages[0].parent_id(), None);
+        assert_eq!(after.parent_id(), None);
     }
 
     #[rstest]
@@ -867,15 +919,16 @@ mod tests {
         let session = CodewhaleSession::open(SessionId::from("1a7db9b1".to_owned()), path);
         let stream = session.messages_from(None);
         futures::pin_mut!(stream);
-        // Read through the third row (index 1: after the title and the first user message).
+        // Read through the third row (index 2: the second user message, the title row being
+        // last).
         let mut third = None;
         for _ in 0..3 {
             third = Some(stream.next().await.unwrap().unwrap().0);
         }
         let checkpoint = third.unwrap();
-        assert_eq!(checkpoint.at, 1, "a message index");
+        assert_eq!(checkpoint.at, 2, "a message index");
 
-        // The same file, resumed from it: the rows after the checkpoint, no earlier ones.
+        // The same file, resumed from it: the rows it names and the ones after, no earlier ones.
         let path = locate(root.path(), "1a7db9b1").unwrap();
         let resumed: Vec<(Checkpoint, CodewhaleMessage)> =
             CodewhaleSession::open(SessionId::from("1a7db9b1".to_owned()), path)
@@ -883,11 +936,62 @@ mod tests {
                 .try_collect()
                 .await
                 .unwrap();
-        assert_eq!(
-            resumed.iter().flat_map(|(_, m)| m.content()).count(),
-            5,
-            "the rest of the transcript"
-        );
+        let read_on: Vec<String> = resumed.iter().map(|(_, m)| format!("{m:?}")).collect();
+        assert!(!read_on.is_empty(), "the rest of the transcript, from the checkpoint");
+        let full = read_all(root.path(), "1a7db9b1").await;
+        let expected: Vec<String> = full
+            .iter()
+            .filter(|m| m.index.is_none_or(|index| index >= 2))
+            .map(|m| format!("{m:?}"))
+            .collect();
+        assert_eq!(read_on, expected);
+    }
+
+    /// A snapshot written again reads on: only what it gained is yielded, never the transcript
+    /// already stored.
+    #[rstest]
+    #[tokio::test]
+    async fn a_followed_read_yields_only_what_the_snapshot_gained() {
+        let root = root_with("1a7db9b1", PING);
+        let sessions =
+            CodewhaleSessions::builder().root(root.path()).pool(pool()).build().listener().unwrap();
+        let followed = sessions.watch();
+        futures::pin_mut!(followed);
+        let session = followed.next().await.unwrap().unwrap();
+        let stream = session.messages();
+        futures::pin_mut!(stream);
+
+        // The snapshot as it stands: its messages, then the title row.
+        let mut first = Vec::new();
+        for _ in 0..5 {
+            let message = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next())
+                .await
+                .expect("the read of the snapshot as it stands")
+                .unwrap()
+                .unwrap();
+            first.push(message.index);
+        }
+        assert_eq!(first, [Some(0), Some(1), Some(2), Some(3), None]);
+
+        // A message the file gained: the read yields it, then the title row beside it, and
+        // nothing it read before.
+        let mut file: serde_json::Value = serde_json::from_str(PING).unwrap();
+        file["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role": "user", "content": [{"type": "text", "text": "again"}]}));
+        std::fs::write(root.path().join("1a7db9b1.json"), file.to_string()).unwrap();
+
+        let mut gained = Vec::new();
+        for _ in 0..2 {
+            let message = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next())
+                .await
+                .expect("the read of the snapshot written again")
+                .unwrap()
+                .unwrap();
+            gained.push(message.index);
+        }
+        assert_eq!(gained, [Some(4), None], "the new message, then the title");
     }
 
     #[rstest]
@@ -939,7 +1043,7 @@ mod tests {
         let turns: Vec<Option<String>> = messages.iter().map(|m| m.turn_id()).collect();
         assert_eq!(
             turns,
-            [None, None, Some("turn-0".to_owned()), None, Some("turn-1".to_owned()),]
+            [None, Some("turn-0".to_owned()), None, Some("turn-1".to_owned()), None,]
         );
     }
 

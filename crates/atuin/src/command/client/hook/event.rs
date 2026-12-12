@@ -468,6 +468,32 @@ mod tests {
         );
     }
 
+    /// Codewhale keeps only the first 10 000 bytes of a call's arguments, so the command of a
+    /// long one is unknown rather than partly read: no entry opens for it.
+    #[rstest]
+    fn codewhale_a_cut_short_command_opens_no_entry() {
+        let mut vars = codewhale_start();
+        vars.retain(|(name, _)| *name != "DEEPSEEK_TOOL_ARGS");
+        vars.push(("DEEPSEEK_TOOL_ARGS", r#"{"command":"ls -la","padding":"unknow"#));
+
+        assert_eq!(codewhale_event(&vars), None);
+    }
+
+    /// The end of such a call still arrives, naming the call: what it closes is the entry its
+    /// start would have opened, which the hook leaves alone when there is none.
+    #[rstest]
+    fn codewhale_an_end_naming_a_call_that_opened_nothing_is_still_read() {
+        assert_eq!(
+            codewhale_event(&codewhale_end(Some("0"), "true")),
+            Some(HookEvent::End {
+                tool_use_id: "call-01a19e1c".into(),
+                exit: Some(0),
+                transcript: None,
+                duration: None,
+            })
+        );
+    }
+
     /// Codewhale sends no call id in some of its paths; the session and the command the receipt
     /// holds correlate the two halves of the call instead.
     #[rstest]
