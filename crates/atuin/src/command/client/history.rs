@@ -1579,7 +1579,7 @@ mod prune_tests {
         ];
         for (exit, command, cwd) in rows {
             let entry: History = History::import()
-                .timestamp(time::OffsetDateTime::now_utc())
+                .timestamp(jiff::Timestamp::now())
                 .command(command)
                 .cwd(cwd)
                 .exit(exit)
