@@ -40,7 +40,8 @@ fn each_harness_gets_its_output(
         "opencode",
         "copilot",
         "grok",
-        "antigravity"
+        "antigravity",
+        "codewhale"
     )]
     name: &str,
 ) {

@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use atuin_client::ai_session::{
     Analysis, AtuinSessionId, HarnessKind, HarnessSession, SessionFilter as DbFilter,
 };
+use atuin_common::harnesstools::Harness as _;
 use atuin_common::harnesstools::rehydrate::RehydrateSession;
 use atuin_common::harnesstools::session::Usage;
 use jiff::Timestamp;
@@ -361,6 +362,9 @@ pub fn harness_badge(harness: HarnessKind) -> &'static str {
 
 /// The harness as `atuin threads resume --in` names it; `None` for one that can't be continued in.
 pub fn harness_arg(harness: HarnessKind) -> Option<&'static str> {
+    if !harness.harness().is_some_and(|h| h.writes_sessions()) {
+        return None;
+    }
     match harness {
         HarnessKind::ClaudeCode => Some("claude"),
         HarnessKind::Codex => Some("codex"),

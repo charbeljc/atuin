@@ -43,6 +43,9 @@ pub enum NotResumable {
     #[error("atuin can't resume {0} sessions")]
     Unsupported(&'static str),
 
+    #[error("atuin doesn't write {0} sessions yet")]
+    NoWriter(&'static str),
+
     #[error("`{0}` isn't installed here (not found in PATH)")]
     NotInstalled(String),
 
@@ -572,6 +575,9 @@ impl HarnessResumer {
         failed: impl FnOnce(String) -> NotResumable + Send,
     ) -> Result<(ResumePlan, Option<String>), NotResumable> {
         let harness = kind.harness().ok_or(NotResumable::Unsupported(harness_label(kind)))?;
+        if !harness.writes_sessions() {
+            return Err(NotResumable::NoWriter(harness_label(kind)));
+        }
         let written = match self.machine.rehydrate(harness, data).await {
             Ok(written) => written,
             Err(RehydrateError::AlreadyExists(path)) => Rehydrated::at(path),
@@ -591,7 +597,13 @@ impl HarnessResumer {
         restore: &Restore,
         head: Option<&SourceId>,
     ) -> Result<Restored, NotResumable> {
-        let one_branch = catchup::writes_one_branch(session.handle.harness);
+        let kind = session.handle.harness;
+        let harness = kind.harness().ok_or(NotResumable::Unsupported(harness_label(kind)))?;
+        if !harness.writes_sessions() {
+            return Err(NotResumable::NoWriter(harness_label(kind)));
+        }
+        let one_branch = catchup::writes_one_branch(kind);
+        // The transcript is written from synced rows; atuin cannot restore a read-only harness.
         let (mut data, _) = restored_session(source, session, &restore.cwd, head, one_branch)
             .await
             .map_err(|e| NotResumable::Restore(format!("{e:#}")))?;
@@ -671,6 +683,7 @@ impl HarnessResumer {
         }
         // The harness decides first (a subagent is never resumable, whatever is on disk).
         harness.resume_plan(&target)?;
+        let writes_sessions = harness.writes_sessions();
         // Amp keeps its threads on its servers: there is no copy here to catch up or restore.
         if let AnyHarness::Amp(_) = harness {
             target.cwd = Some(resolve_cwd(session.cwd.as_deref(), &self.context).cwd);
@@ -688,7 +701,11 @@ impl HarnessResumer {
                 }
                 // Where this copy works, as it records; else where the session works here,
                 // which for another host's session isn't where it was recorded.
-                let tip = self.machine.local_tip(harness, id).await;
+                let tip = if writes_sessions {
+                    self.machine.local_tip(harness, id).await
+                } else {
+                    Ok(None)
+                };
                 // Reading the copy can move it: a rollout Codex compressed is made plain again.
                 let native = match &tip {
                     Ok(Some(tip)) if !native.exists() => tip.native_path.clone(),
@@ -701,13 +718,16 @@ impl HarnessResumer {
                     .or_else(|| local_dir(session.cwd.as_deref(), &self.context));
                 let live = self.machine.is_live(harness, id, dir.as_deref()).await;
                 let resume = Resume {
-                    catch_up: true,
+                    catch_up: writes_sessions,
                     live: live != Liveness::NotLive,
                     ..Resume::ready(harness.resume(&target, template)?.prepare()?)
                 };
                 (resume, Some(Copy { tip, dir }))
             }
             None => {
+                if !writes_sessions {
+                    return Err(NotResumable::NoWriter(harness_label(kind)));
+                }
                 let restore = resolve_cwd(session.cwd.as_deref(), &self.context);
                 target.cwd = Some(restore.cwd.clone());
                 // The transcript is only written once the user accepts the restore.
@@ -860,6 +880,9 @@ impl Resumer for HarnessResumer {
         let fail = |why: String| NotResumable::Switch(why);
         let kind = session.handle.harness;
         let harness = kind.harness().ok_or(NotResumable::Unsupported(harness_label(kind)))?;
+        if !harness.writes_sessions() {
+            return Err(NotResumable::NoWriter(harness_label(kind)));
+        }
         let id = session.handle.session.as_ref();
         // The replace looks for an agent where the plan did, in the copy the plan read.
         let (resume, copy) = self.plan_here(session).await?;
@@ -942,8 +965,9 @@ impl Resumer for HarnessResumer {
     }
 
     fn can_fork(&self, session: &SessionRow) -> bool {
-        // Forking writes the fork out as a transcript, which atuin can't for Amp.
-        session.handle.harness != HarnessKind::Amp
+        // Forking writes the fork out as a transcript, which atuin cannot do for a read-only
+        // harness such as Amp or Codewhale.
+        session.handle.harness.harness().is_some_and(|harness| harness.writes_sessions())
             && self.runs_here(session.handle.harness, session)
     }
 
@@ -955,6 +979,9 @@ impl Resumer for HarnessResumer {
     ) -> Result<Forked, NotResumable> {
         let kind = session.handle.harness;
         let harness = kind.harness().ok_or(NotResumable::Unsupported(harness_label(kind)))?;
+        if !harness.writes_sessions() {
+            return Err(NotResumable::NoWriter(harness_label(kind)));
+        }
         let fail = |e: String| NotResumable::Fork(e);
         let restore = resolve_cwd(session.cwd.as_deref(), &self.context);
         // Restored as a resume would restore it (along its newest head, when it diverged), should

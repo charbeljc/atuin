@@ -42,6 +42,7 @@ impl Caller<'_> {
         match self.client? {
             "claude-code" => Some(HarnessKind::ClaudeCode),
             "codex-mcp-client" => Some(HarnessKind::Codex),
+            "codewhale-tui" => Some(HarnessKind::Codewhale),
             "grok" | "grok-cli" | "grok-build" => Some(HarnessKind::Grok),
             "opencode" => Some(HarnessKind::Opencode),
             _ => None,
@@ -199,6 +200,7 @@ mod tests {
     #[rstest]
     #[case::claude("claude-code", Some(HarnessKind::ClaudeCode))]
     #[case::codex("codex-mcp-client", Some(HarnessKind::Codex))]
+    #[case::codewhale("codewhale-tui", Some(HarnessKind::Codewhale))]
     #[case::grok("grok-cli", Some(HarnessKind::Grok))]
     #[case::opencode("opencode", Some(HarnessKind::Opencode))]
     #[case::cursor("cursor-vscode", None)]

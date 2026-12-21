@@ -208,11 +208,16 @@ fn with_atuins(hooks: Vec<Table>, command: &str) -> Vec<Table> {
     kept
 }
 
-/// Whether `hook` is one atuin installed: its command runs `atuin hook codewhale`.
+/// Whether `hook` is one atuin installed: its command runs `atuin hook codewhale`, or this
+/// executable's own hook command.
 fn is_atuins(hook: &Table) -> bool {
-    hook.get("command")
-        .and_then(Item::as_str)
-        .is_some_and(|command| json_hooks::invokes_atuin_hook(command, HARNESS))
+    hook.get("command").and_then(Item::as_str).is_some_and(|command| {
+        json_hooks::invokes_atuin_hook(command, HARNESS)
+            || crate::os::process::current_exe()
+                .ok()
+                .and_then(|exe| json_hooks::hook_command(&exe, HARNESS).ok())
+                .is_some_and(|ours| command == ours)
+    })
 }
 
 /// Atuin's hook for `event`, run as `command`.

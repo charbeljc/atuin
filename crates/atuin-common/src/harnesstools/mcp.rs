@@ -242,7 +242,7 @@ impl InstallMcp for Codex {
 
 impl InstallMcp for Codewhale {
     fn mcp_config_path(&self) -> PathBuf {
-        codewhale::home().joined("mcp.json")
+        codewhale::mcp_config_path()
     }
 
     /// Atuin writes Codewhale's config itself instead of running `codewhale mcp add`: the file is
@@ -252,16 +252,36 @@ impl InstallMcp for Codewhale {
     }
 
     async fn install_mcp(&self) -> Result<(), InstallMcpError> {
+        let path = self.mcp_config_path();
+        let key = codewhale_mcp_key(&path).await?;
         let server = json!({"command": executable().await?, "args": ["mcp"], "env": {}});
-        add_to_config(&self.mcp_config_path(), json!({}), "servers", server).await
+        add_to_config(&path, json!({}), key, server).await
     }
 
     async fn has_mcp(&self) -> Result<bool, InstallMcpError> {
-        json_has_server(&self.mcp_config_path(), "servers").await
+        let path = self.mcp_config_path();
+        json_has_server(&path, codewhale_mcp_key(&path).await?).await
     }
 
     async fn uninstall_mcp(&self) -> Result<bool, InstallMcpError> {
-        remove_from_config(&self.mcp_config_path(), "servers").await
+        let path = self.mcp_config_path();
+        remove_from_config(&path, codewhale_mcp_key(&path).await?).await
+    }
+}
+
+/// Codewhale accepts both its current `servers` key and the legacy `mcpServers` alias. Keep an
+/// existing file on its legacy key instead of adding a second top-level list.
+async fn codewhale_mcp_key(path: &Path) -> Result<&'static str, InstallMcpError> {
+    let Some((path, read)) = read_config(path).await? else {
+        return Ok("servers");
+    };
+    let root: Value = parse_json(&read).map_err(|err| InstallMcpError::Json(path, err))?;
+    if root.get("servers").is_some() {
+        Ok("servers")
+    } else if root.get("mcpServers").is_some() {
+        Ok("mcpServers")
+    } else {
+        Ok("servers")
     }
 }
 
@@ -1356,6 +1376,7 @@ mod tests {
     #[case("kiro")]
     #[case("opencode")]
     #[case("omp")]
+    #[case("codewhale")]
     #[tokio::test]
     async fn a_server_atuin_writes_comes_out_as_it_went_in(
         agent_home: (tempfile::TempDir, MockEnv),
@@ -1378,6 +1399,7 @@ mod tests {
     #[case("pi", ".pi/agent/mcp.json", "mcpServers")]
     #[case("kiro", ".kiro/settings/mcp.json", "mcpServers")]
     #[case("antigravity", ".gemini/config/mcp_config.json", "mcpServers")]
+    #[case("codewhale", ".codewhale/mcp.json", "servers")]
     #[case("opencode", ".config/opencode/opencode.json", "mcp")]
     #[tokio::test]
     async fn unregistering_keeps_the_other_servers(
@@ -1398,6 +1420,30 @@ mod tests {
         assert!(harness.uninstall_mcp().await.unwrap());
         let left: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(left, json!({key: {"other": other}}));
+    }
+
+    /// A legacy Codewhale `mcpServers` file keeps that key instead of gaining a second `servers`
+    /// list.
+    #[rstest]
+    #[tokio::test]
+    async fn codewhale_keeps_its_legacy_mcp_key(agent_home: (tempfile::TempDir, MockEnv)) {
+        let (dir, _env) = agent_home;
+        let path = dir.path().join(".codewhale/mcp.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let other = json!({"command": "other"});
+        std::fs::write(&path, json!({"mcpServers": {"other": other}}).to_string()).unwrap();
+        let harness = AnyHarness::from_name("codewhale").unwrap();
+
+        assert!(!harness.has_mcp().await.unwrap());
+        harness.install_mcp().await.unwrap();
+        assert!(harness.has_mcp().await.unwrap());
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(config.get("servers").is_none(), "no second top-level server list");
+        assert!(config["mcpServers"]["atuin"].is_object());
+        assert!(harness.uninstall_mcp().await.unwrap());
+        assert!(!harness.has_mcp().await.unwrap());
+        let left: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(left, json!({"mcpServers": {"other": other}}));
     }
 
     /// Codex's and Grok's TOML keeps its comments and other servers.

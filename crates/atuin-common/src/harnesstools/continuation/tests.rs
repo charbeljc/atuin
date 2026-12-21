@@ -30,7 +30,7 @@ use crate::harnesstools::session::{Session, SessionId, ToolCallId, ToolResult, T
 use crate::harnesstools::vibe::Vibe;
 use crate::harnesstools::vibe::session::VibeSession;
 use crate::harnesstools::{
-    antigravity, ccode, codewhale, codex, copilot, grok, hermes, kiro, opencode, pi, vibe,
+    antigravity, ccode, codex, copilot, grok, hermes, kiro, opencode, pi, vibe,
 };
 use crate::path::PathBufExt as _;
 use crate::sync::BlockingPool;
@@ -38,7 +38,7 @@ use crate::sync::BlockingPool;
 pub const ANTIGRAVITY: AnyHarness = AnyHarness::Antigravity(Antigravity);
 pub const CLAUDE: AnyHarness = AnyHarness::ClaudeCode(Ccode);
 pub const CODEX: AnyHarness = AnyHarness::Codex(Codex);
-pub const CODWEHALE: AnyHarness = AnyHarness::Codewhale(Codewhale);
+pub const CODEWHALE: AnyHarness = AnyHarness::Codewhale(Codewhale);
 pub const COPILOT: AnyHarness = AnyHarness::Copilot(Copilot);
 pub const GROK: AnyHarness = AnyHarness::Grok(Grok);
 pub const HERMES: AnyHarness = AnyHarness::Hermes(Hermes);
@@ -469,7 +469,19 @@ fn assert_shape(target: AnyHarness, source: AnyHarness, original: &str, s: &Rehy
 #[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_pair_continues_in_the_targets_shape(
-    #[values(ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HERMES, KIRO, OPENCODE, PI, VIBE)]
+    #[values(
+        ANTIGRAVITY,
+        CLAUDE,
+        CODEX,
+        CODEWHALE,
+        COPILOT,
+        GROK,
+        HERMES,
+        KIRO,
+        OPENCODE,
+        PI,
+        VIBE
+    )]
     source: AnyHarness,
     #[values(ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HERMES, KIRO, OPENCODE, PI, VIBE)]
     target: AnyHarness,

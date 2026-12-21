@@ -468,6 +468,36 @@ async fn a_harness_that_cant_rehydrate_says_so(dirs: Dirs) {
     );
 }
 
+/// A read-only harness resumes its native snapshot directly, without catch-up, restore or fork.
+#[rstest]
+#[tokio::test]
+async fn a_read_only_harness_resumes_its_snapshot_without_catch_up(dirs: Dirs) {
+    let machine = FakeMachine {
+        found: HashMap::from([(
+            "sess_01a19e1c".to_owned(),
+            PathBuf::from("/t/sess_01a19e1c.json"),
+        )]),
+        ..FakeMachine::default()
+    };
+    let session = row(HarnessKind::Codewhale, "sess_01a19e1c", &dirs.elsewhere, false);
+    let resumer_for_codewhale = resumer(&dirs, &machine);
+
+    let resume = resumer_for_codewhale.plan(&session).await.unwrap();
+    assert_eq!(resume.plan.program, "codewhale");
+    assert_eq!(resume.plan.args, ["--resume", "sess_01a19e1c"]);
+    assert!(!resume.catch_up, "read-only harness has no sync catch-up");
+    assert!(resume.restore.is_none());
+    assert!(!resumer_for_codewhale.can_fork(&session));
+
+    let missing_machine = FakeMachine::default();
+    let missing_resumer = resumer(&dirs, &missing_machine);
+    let missing_session = row(HarnessKind::Codewhale, "sess_01a19e1c", &dirs.elsewhere, false);
+    let missing = missing_resumer.plan(&missing_session).await;
+    assert_eq!(missing, Err(NotResumable::NoWriter("Codewhale")));
+    let fork = resumer_for_codewhale.fork(&Worked, &session, ForkFrom::default()).await;
+    assert_eq!(fork, Err(NotResumable::NoWriter("Codewhale")));
+}
+
 #[rstest]
 #[tokio::test]
 async fn a_harness_not_installed_here_says_so(dirs: Dirs) {

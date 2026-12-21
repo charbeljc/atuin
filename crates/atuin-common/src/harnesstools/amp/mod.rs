@@ -96,6 +96,10 @@ impl Harness for Amp {
         None
     }
 
+    fn writes_sessions(&self) -> bool {
+        false
+    }
+
     /// Amp's threads are on its servers, which atuin can't write to; a thread from another
     /// machine is already there.
     async fn rehydrate(&self, _session: &RehydrateSession) -> Result<Rehydrated, RehydrateError> {

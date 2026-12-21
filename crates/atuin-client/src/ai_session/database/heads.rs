@@ -152,8 +152,7 @@ impl Model {
                 beside: false,
             },
             HarnessKind::Opencode => Self::Interleaving,
-            // Codewhale keeps its transcripts in a shape atuin reads none of yet, so no rows of
-            // it are strung together here.
+            // Codewhale snapshots expose one active linear branch, so its rows are not a tree here.
             HarnessKind::Codewhale | HarnessKind::Unknown => Self::Linear,
         }
     }

@@ -74,6 +74,13 @@ pub trait Harness: std::fmt::Debug {
         false
     }
 
+    /// Whether Atuin can write this harness's sessions: `rehydrate`, `SessionSync::local_tip`,
+    /// append and replace. A harness that only reads its snapshots cannot be restored, forked or
+    /// caught up by Atuin, but it can still be resumed from its native snapshot.
+    fn writes_sessions(&self) -> bool {
+        true
+    }
+
     /// Whether a restore of a session that is a fork writes the fork's link to the session it came
     /// from, as the fork itself does. A restore is written from synced rows, which name no fork.
     /// Capture keeps the restored copy a fork either way, as it takes the parent sync stored for a
@@ -327,6 +334,7 @@ mod tests {
     #[case("antigravity")]
     #[case("claude-code")]
     #[case("codex")]
+    #[case("codewhale")]
     #[case("copilot")]
     #[case("grok")]
     #[case("kiro")]

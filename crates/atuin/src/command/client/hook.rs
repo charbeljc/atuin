@@ -98,7 +98,7 @@ fn resolve_hook_author_with(
 /// Codewhale's hook context: the `DEEPSEEK_*` variables it sets, read as
 /// [`HookEvent::from_codewhale`] takes them.
 fn codewhale_environment(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
+    atuin_common::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 #[instrument(level = "trace", skip_all, err(level = "debug"))]
@@ -140,6 +140,33 @@ async fn handle(agent_name: &str, settings: &Arc<Settings>) -> Result<()> {
     };
 
     let asks = Asks::of(harness, event.as_ref(), &input);
+    let prompt_session = record_event(settings, harness, author, event, asks).await?;
+
+    #[cfg(feature = "daemon")]
+    let interrupt = match interrupt::InterruptHarness::from_any(harness) {
+        Some(irq_harness)
+            if asks != Asks::DesktopContext && interrupt::is_interrupt_opted_in(settings) =>
+        {
+            Some(interrupt::handle_hook(irq_harness, &input, settings).await)
+        }
+        _ => None,
+    };
+    #[cfg(not(feature = "daemon"))]
+    let interrupt = None;
+
+    write_answer(harness, settings, prompt_session.as_deref(), interrupt).await;
+    Ok(())
+}
+
+/// Apply a decoded hook event to Atuin's history and state, returning the prompt session when
+/// Atuin should answer with recent context.
+async fn record_event(
+    settings: &Arc<Settings>,
+    harness: AnyHarness,
+    author: &str,
+    event: Option<HookEvent>,
+    asks: Asks,
+) -> Result<Option<String>> {
     let mut prompt_session = None;
     match event {
         Some(HookEvent::Start {
@@ -202,21 +229,7 @@ async fn handle(agent_name: &str, settings: &Arc<Settings>) -> Result<()> {
         }
         Some(HookEvent::PromptSubmitted { .. }) | None => {}
     }
-
-    #[cfg(feature = "daemon")]
-    let interrupt = match interrupt::InterruptHarness::from_any(harness) {
-        Some(irq_harness)
-            if asks != Asks::DesktopContext && interrupt::is_interrupt_opted_in(settings) =>
-        {
-            Some(interrupt::handle_hook(irq_harness, &input, settings).await)
-        }
-        _ => None,
-    };
-    #[cfg(not(feature = "daemon"))]
-    let interrupt = None;
-
-    write_answer(harness, settings, prompt_session.as_deref(), interrupt).await;
-    Ok(())
+    Ok(prompt_session)
 }
 
 /// Which of the hook's answers a call of `atuin hook` asks for.

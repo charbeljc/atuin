@@ -57,6 +57,7 @@ pub fn parse_harness(s: &str) -> Option<HarnessKind> {
     match s.to_ascii_lowercase().as_str() {
         "claude" | "claude-code" | "claudecode" | "cc" => Some(HarnessKind::ClaudeCode),
         "codex" | "cx" => Some(HarnessKind::Codex),
+        "codewhale" | "cw" => Some(HarnessKind::Codewhale),
         "grok" | "grok-build" | "gk" => Some(HarnessKind::Grok),
         "opencode" | "oc" => Some(HarnessKind::Opencode),
         "pi" => Some(HarnessKind::Pi),
@@ -72,9 +73,10 @@ pub fn parse_harness(s: &str) -> Option<HarnessKind> {
 }
 
 /// The harnesses ctrl-t cycles through, after "all".
-const HARNESS_CYCLE: [HarnessKind; 12] = [
+const HARNESS_CYCLE: [HarnessKind; 13] = [
     HarnessKind::ClaudeCode,
     HarnessKind::Codex,
+    HarnessKind::Codewhale,
     HarnessKind::Opencode,
     HarnessKind::Pi,
     HarnessKind::Omp,
@@ -237,6 +239,8 @@ mod tests {
 
     #[rstest]
     #[case("agent:cc", Some(HarnessKind::ClaudeCode))]
+    #[case("agent:codewhale", Some(HarnessKind::Codewhale))]
+    #[case("agent:cw", Some(HarnessKind::Codewhale))]
     #[case("agent:oc", Some(HarnessKind::Opencode))]
     #[case("agent:PI", Some(HarnessKind::Pi))]
     #[case("agent:codex,pi", None)]
@@ -314,13 +318,15 @@ mod tests {
     #[case("flaky", "flaky agent:claude-code")]
     #[case("flaky ", "flaky agent:claude-code")]
     #[case("agent:claude flaky", "agent:codex flaky")]
+    #[case("agent:codex", "agent:codewhale")]
+    #[case("agent:codewhale", "agent:opencode")]
     #[case("agent:opencode", "agent:pi")]
     #[case("agent:pi", "agent:omp")]
     #[case("agent:omp", "agent:copilot")]
     #[case("a agent:antigravity b", "a b")]
     #[case("flaky agent:antigravity", "flaky")]
     #[case("agent:vim", "agent:claude-code")]
-    #[case("flaky a:cx", "flaky agent:opencode")]
+    #[case("flaky a:cx", "flaky agent:codewhale")]
     #[case("a:cp", "agent:grok")]
     #[case("a:gk", "agent:amp")]
     #[case("a:am", "agent:kiro")]

@@ -251,7 +251,7 @@ impl HookEvent {
                 command,
                 intent: None,
                 tool_use_id,
-                cwd: None,
+                cwd: var("DEEPSEEK_WORKSPACE").filter(|path| !path.is_empty()).map(PathBuf::from),
                 at: None,
             });
         };
@@ -402,7 +402,7 @@ mod tests {
                 command: non_nul("ls -la"),
                 intent: None,
                 tool_use_id: "call-01a19e1c".into(),
-                cwd: None,
+                cwd: Some(PathBuf::from("/work")),
                 at: None,
             })
         );

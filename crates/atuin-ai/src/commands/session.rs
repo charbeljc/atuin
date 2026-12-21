@@ -179,6 +179,7 @@ pub enum HarnessArg {
     #[serde(alias = "claude")]
     ClaudeCode,
     Codex,
+    Codewhale,
     Copilot,
     #[value(alias = "grok-build")]
     #[serde(alias = "grok-build")]
@@ -206,6 +207,7 @@ impl From<HarnessArg> for HarnessKind {
         match value {
             HarnessArg::ClaudeCode => Self::ClaudeCode,
             HarnessArg::Codex => Self::Codex,
+            HarnessArg::Codewhale => Self::Codewhale,
             HarnessArg::Copilot => Self::Copilot,
             HarnessArg::Grok => Self::Grok,
             HarnessArg::Hermes => Self::Hermes,
@@ -1776,6 +1778,7 @@ mod tests {
     #[rstest]
     #[case(HarnessKind::ClaudeCode)]
     #[case(HarnessKind::Codex)]
+    #[case(HarnessKind::Codewhale)]
     #[case(HarnessKind::Copilot)]
     #[case(HarnessKind::Grok)]
     #[case(HarnessKind::Kiro)]
