@@ -3609,6 +3609,55 @@ mod tests {
         );
     }
 
+    /// Migration 17 removes only Unknown sessions and resets the ai-session watermark for the
+    /// hosts that had them, leaving known sessions and other hosts' projections alone.
+    #[rstest]
+    fn codewhale_migration_targets_unknown_sessions() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (id INTEGER PRIMARY KEY, harness INTEGER, session_id TEXT, \
+             host_id TEXT);
+             CREATE TABLE interned (id INTEGER PRIMARY KEY, value TEXT);
+             CREATE TABLE messages (id BLOB, harness INTEGER, session INTEGER, host INTEGER);
+             CREATE TABLE calls (harness INTEGER, session_id TEXT);
+             CREATE TABLE regrouped (session INTEGER);
+             CREATE TABLE msg_meta (seq INTEGER, session INTEGER);
+             CREATE TABLE session_terms (session INTEGER);
+             CREATE TABLE reproject_watermark (host TEXT, tag TEXT);
+             CREATE TABLE projection_state (id INTEGER PRIMARY KEY, generation INTEGER, \
+             search_index_ready INTEGER);
+             INSERT INTO projection_state (id, generation, search_index_ready) VALUES (0, 5, 1);
+             INSERT INTO interned (id, value) VALUES (1, 'host-unknown'), (2, 'host-known'), (3, \
+             'host-other');
+             INSERT INTO sessions VALUES (1, 0, 'unknown', 'host-unknown'), (2, 13, 'known', \
+             'host-known');
+             INSERT INTO messages VALUES (x'01', 0, 1, 1), (x'02', 13, 2, 2), (x'03', 0, 1, 3);
+             INSERT INTO calls VALUES (0, 'unknown'), (13, 'known');
+             INSERT INTO regrouped VALUES (1);
+             INSERT INTO msg_meta VALUES (10, 1), (11, 2);
+             INSERT INTO session_terms VALUES (1), (2);
+             INSERT INTO reproject_watermark VALUES ('host-unknown', 'ai-session'), ('host-known', \
+             'ai-session'), ('host-other', 'history');",
+        )
+        .unwrap();
+
+        conn.execute_batch(include_str!("migrations/0017_reproject_for_codewhale.sql")).unwrap();
+
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT count(*) FROM sessions"), 1);
+        assert_eq!(count("SELECT count(*) FROM sessions WHERE id = 2"), 1);
+        assert_eq!(count("SELECT count(*) FROM messages"), 1);
+        assert_eq!(count("SELECT count(*) FROM calls"), 1);
+        assert_eq!(count("SELECT count(*) FROM msg_meta"), 1);
+        assert_eq!(count("SELECT count(*) FROM session_terms"), 1);
+        assert_eq!(count("SELECT count(*) FROM regrouped"), 0);
+        assert_eq!(count("SELECT count(*) FROM reproject_watermark"), 2);
+        assert_eq!(count("SELECT count(*) FROM reproject_watermark WHERE host = 'host-known'"), 1);
+        assert_eq!(count("SELECT count(*) FROM reproject_watermark WHERE host = 'host-other'"), 1);
+        assert_eq!(count("SELECT generation FROM projection_state"), 6);
+        assert_eq!(count("SELECT search_index_ready FROM projection_state"), 0);
+    }
+
     /// Migrations 5 to 8 each empty the projection, for the rows that earlier builds read as an
     /// unknown harness before they knew Kiro, Hermes, Vibe, and Antigravity. Migration 9 empties it
     /// for the Claude Code rows that earlier builds skipped.
@@ -5938,7 +5987,7 @@ mod tests {
     }
 
     /// The newest schema. Only a packed database runs migrations 14 and 15 on the way there.
-    const SCHEMA_VERSION: i64 = 16;
+    const SCHEMA_VERSION: i64 = 17;
 
     #[rstest]
     #[case::per_row(ContentFormat::PerRow)]
