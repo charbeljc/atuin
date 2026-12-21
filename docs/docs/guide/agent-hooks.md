@@ -29,7 +29,7 @@ When setup installs an agent's hooks, it writes the agent's config file or exten
 | Amp | `~/.config/amp/plugins/atuin.ts` |
 | Claude Code | `~/.claude/settings.json` |
 | Codex | `$CODEX_HOME/hooks.json` (by default `~/.codex/hooks.json`), trusted in `$CODEX_HOME/config.toml` |
-| Codewhale | `$CODEWHALE_HOME/config.toml` (by default `~/.codewhale/config.toml`) |
+| Codewhale | `$CODEWHALE_CONFIG_PATH`, else `$CODEWHALE_HOME/config.toml` (by default `~/.codewhale/config.toml`, with legacy `~/.deepseek/config.toml` fallback) |
 | Copilot | `$COPILOT_HOME/hooks/atuin.json` (by default `~/.copilot/hooks/atuin.json`) |
 | Grok Build | `$GROK_HOME/hooks/atuin.json` (by default `~/.grok/hooks/atuin.json`) |
 | Hermes Agent | `plugins/atuin/` in the Hermes home that `hermes` uses (by default `~/.hermes/plugins/atuin/`), enabled in its `config.yaml` |
@@ -105,9 +105,11 @@ Codex 0.160 and later only run hooks you have trusted, so the install also recor
 
 ### Codewhale
 
-The install adds two hook entries to `$CODEWHALE_HOME/config.toml` (by default `~/.codewhale/config.toml`), one for the start of a shell call and one for its end. Both run `atuin hook codewhale`, matched to Codewhale's `bash` tool, which also covers its `Bash` and `exec_shell` spellings.
+The install adds two hook entries to Codewhale's config (`$CODEWHALE_CONFIG_PATH`, then `$CODEWHALE_HOME/config.toml`, by default `~/.codewhale/config.toml`; an existing legacy `~/.deepseek/config.toml` is kept when no primary config exists), one for the start of a shell call and one for its end. Both run `atuin hook codewhale`, matched to Codewhale's `bash` tool, which also covers its `Bash` and `exec_shell` spellings.
 
-Codewhale passes a hook its context in `DEEPSEEK_*` environment variables rather than on `stdin`: the command about to run is in `DEEPSEEK_TOOL_ARGS`, and a call that has finished says its exit code, its success, and what actually ran. Atuin reads them to record each command with author `codewhale`.
+Codewhale passes a hook its tool context in `DEEPSEEK_*` environment variables: the command about to run is in `DEEPSEEK_TOOL_ARGS`, the workspace in `DEEPSEEK_WORKSPACE`, and a call that has finished says its exit code, its success, and what actually ran. Atuin reads them to record each command with author `codewhale`. Codewhale also sends a JSON document on stdin to `tool_call_after` for a settled local foreground shell run, carrying the execution receipt (actual command, cwd, exit/status); Atuin uses the environment context to open and close its history row.
+
+Codewhale fires these operator hooks for the root agent's tool calls; operator hooks do not run for sub-agent tool calls, and `codewhale exec` requires `--hooks` to opt in. Atuin records the command from `DEEPSEEK_TOOL_ARGS`; if another `tool_call_before` hook rewrites it, the history row keeps the requested command. The `tool_call_after` receipt carries the command that actually ran.
 
 The hook entries share your config with every other hook, so the install rewrites Atuin's two entries and leaves the rest of the file as it is. Your hooks, comments and settings stay where they are. Codewhale reads its config when a session starts, so restart any Codewhale already running. Hooks run only while `[hooks] enabled` is not `false` in that file.
 
