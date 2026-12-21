@@ -315,6 +315,7 @@ mod tests {
             HarnessKind::Amp,
             HarnessKind::Antigravity,
             HarnessKind::ClaudeCode,
+            HarnessKind::Codewhale,
             HarnessKind::Codex,
             HarnessKind::Copilot,
             HarnessKind::Grok,

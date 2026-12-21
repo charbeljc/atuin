@@ -207,6 +207,8 @@ pub const TOOL_YEARS: &[ToolYear] = &[
     tool("pi", 2025),
     // Mistral Vibe, released with Devstral 2 in December 2025.
     tool("vibe", 2025),
+    // Codewhale's first public release, v0.1.0, in January 2026.
+    tool("codewhale", 2026),
     // xAI's Grok Build, released in May 2026.
     tool("grok", 2026),
     // Nous Research's Hermes Agent, released in February 2026.
