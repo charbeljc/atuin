@@ -966,7 +966,7 @@ impl Resumer for HarnessResumer {
 
     fn can_fork(&self, session: &SessionRow) -> bool {
         // Forking writes the fork out as a transcript, which atuin cannot do for a read-only
-        // harness such as Amp or Codewhale.
+        // harness such as Amp.
         session.handle.harness.harness().is_some_and(|harness| harness.writes_sessions())
             && self.runs_here(session.handle.harness, session)
     }

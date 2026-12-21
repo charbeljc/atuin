@@ -8,7 +8,8 @@ use super::*;
 use crate::harnesstools::ccode::session::CcodeSession;
 use crate::harnesstools::codex::session::CodexSession;
 use crate::harnesstools::continuation::tests::{
-    ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HERMES, KIRO, OPENCODE, PI, pool, recorded, rows_of,
+    ANTIGRAVITY, CLAUDE, CODEWHALE, CODEX, COPILOT, GROK, HERMES, KIRO, OPENCODE, PI, pool,
+    recorded, rows_of,
 };
 use crate::harnesstools::continuation::{fork_marker_text, linked_from_message};
 use crate::harnesstools::copilot::session::CopilotSession;
@@ -18,7 +19,9 @@ use crate::harnesstools::opencode::rehydrate::tests::{captured, database, openco
 use crate::harnesstools::pi::session::PiSession;
 use crate::harnesstools::session::synthetic::SYNTHETIC;
 use crate::harnesstools::session::{Content, Message, ParentKind, Role, Session, SessionId};
-use crate::harnesstools::{antigravity, ccode, codex, copilot, grok, hermes, kiro, opencode, pi};
+use crate::harnesstools::{
+    antigravity, ccode, codewhale, codex, copilot, grok, hermes, kiro, opencode, pi,
+};
 
 /// The original's atuin id, as the picker passes it.
 const ATUIN_ID: &str = "01a0d147e7457ae280000123456789ab";
@@ -61,7 +64,19 @@ async fn written(
 ) -> (Vec<RehydrateMessage>, Vec<(String, ParentKind)>) {
     let id = SessionId::from(session.id.clone());
     match harness {
-        AnyHarness::Amp(_) | AnyHarness::Codewhale(_) => unreachable!("atuin writes neither"),
+        AnyHarness::Amp(_) => unreachable!("atuin writes neither"),
+        AnyHarness::Codewhale(_) => {
+            let path =
+                codewhale::rehydrate::rehydrate_into(root, &root.join("config.toml"), session)
+                    .unwrap()
+                    .path;
+            let lines: Vec<_> = codewhale::session::CodewhaleSession::open(id, path)
+                .read()
+                .try_collect()
+                .await
+                .unwrap();
+            (rows_of(&lines), links(&session.id, &lines))
+        }
         AnyHarness::Antigravity(_) => {
             let lines = antigravity::rehydrate::tests::written(root, session).await;
             (rows_of(&lines), links(&session.id, &lines))
@@ -161,7 +176,7 @@ fn said(rows: &[RehydrateMessage]) -> Vec<(Role, Vec<Content>)> {
 #[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fork_reads_back_as_the_original_linked_as_its_fork(
-    #[values(ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HERMES, KIRO, OPENCODE, PI)]
+    #[values(ANTIGRAVITY, CLAUDE, CODEWHALE, CODEX, COPILOT, GROK, HERMES, KIRO, OPENCODE, PI)]
     harness: AnyHarness,
 ) {
     let dir = tempfile::tempdir().unwrap();

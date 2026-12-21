@@ -58,7 +58,8 @@ use crate::fs::tree_watcher::{FileStat, TreeWatcher};
 use crate::harnesstools::codewhale::Codewhale;
 use crate::harnesstools::resume;
 use crate::harnesstools::session::model::{
-    Content, MessageId, Role, StopReason, TitleChange, TitleSource, ToolCallId, ToolResult, ToolUse,
+    Content, MessageId, ParentKind, Role, StopReason, TitleChange, TitleSource, ToolCallId,
+    ToolResult, ToolUse,
 };
 use crate::harnesstools::session::synthetic::SYNTHETIC;
 use crate::harnesstools::session::{
@@ -285,6 +286,9 @@ pub struct CodewhaleMessage {
     /// The row before this one in `messages` (the branch the snapshot holds), under its own
     /// id, and `None` on a title or error row.
     parent_row: Option<MessageId>,
+    /// The session this one names in its metadata as its parent, on the first message row.
+    parent_session: Option<SessionId>,
+    parent_kind: Option<ParentKind>,
     role: Role,
     content: Vec<Content>,
     model: Option<String>,
@@ -338,6 +342,14 @@ impl Message for CodewhaleMessage {
         self.parent_row.clone()
     }
 
+    fn parent_session(&self) -> Option<SessionId> {
+        self.parent_session.clone()
+    }
+
+    fn parent_kind(&self) -> Option<ParentKind> {
+        self.parent_kind
+    }
+
     fn turn_id(&self) -> Option<String> {
         self.turn_id.clone()
     }
@@ -347,7 +359,12 @@ impl Message for CodewhaleMessage {
     }
 }
 
-impl CodewhaleMessage {}
+impl CodewhaleMessage {
+    /// Whether this row is a message of the conversation, rather than a title or a failed turn.
+    pub(crate) fn is_conversation_message(&self) -> bool {
+        self.index.is_some()
+    }
+}
 
 /// The message id of the active message at `index`: its journal entry's id when the entry is
 /// there, else a position-based one the reader makes.
@@ -388,7 +405,7 @@ fn active_journal_entries<'a>(
 
 /// The active journal entries aligned with `messages`, when the snapshot has a journal we can
 /// align; otherwise the caller falls back to position ids.
-fn entries_for_messages<'a>(
+pub(crate) fn entries_for_messages<'a>(
     entries: &'a [Value],
     leaf_id: Option<&str>,
     messages_len: usize,
@@ -493,6 +510,11 @@ impl CodewhaleSession {
         let model = metadata.get("model").and_then(Value::as_str).map(str::to_owned);
         let provider = metadata.get("model_provider").and_then(Value::as_str).map(str::to_owned);
         let cwd = metadata.get("workspace").and_then(Value::as_str).map(PathBuf::from);
+        let parent_session = metadata
+            .get("parent_session_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(|id| SessionId::from(id.to_owned()));
         // Rows without their own timestamp use the session's `updated_at`, else the file's
         // modification time (see the module docs).
         let stamped_at = metadata
@@ -544,6 +566,8 @@ impl CodewhaleSession {
                 order,
                 checkpoint_at: order,
                 parent_row: None,
+                parent_session: None,
+                parent_kind: None,
                 role: Role::System,
                 content: vec![Content::Error(error.to_owned())],
                 model: model.clone(),
@@ -614,6 +638,8 @@ impl CodewhaleSession {
                 order,
                 checkpoint_at: order,
                 parent_row: previous.clone(),
+                parent_session: (index == 0).then(|| parent_session.clone()).flatten(),
+                parent_kind: (index == 0 && parent_session.is_some()).then_some(ParentKind::Fork),
                 role,
                 content,
                 model: model.clone(),
@@ -658,6 +684,8 @@ impl CodewhaleSession {
                 order: u64::MAX,
                 checkpoint_at: end,
                 parent_row: None,
+                parent_session: None,
+                parent_kind: None,
                 role: Role::System,
                 content: Vec::new(),
                 model: model.clone(),

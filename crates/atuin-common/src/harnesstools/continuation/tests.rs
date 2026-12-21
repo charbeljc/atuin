@@ -30,7 +30,7 @@ use crate::harnesstools::session::{Session, SessionId, ToolCallId, ToolResult, T
 use crate::harnesstools::vibe::Vibe;
 use crate::harnesstools::vibe::session::VibeSession;
 use crate::harnesstools::{
-    antigravity, ccode, codex, copilot, grok, hermes, kiro, opencode, pi, vibe,
+    antigravity, ccode, codewhale, codex, copilot, grok, hermes, kiro, opencode, pi, vibe,
 };
 use crate::path::PathBufExt as _;
 use crate::sync::BlockingPool;
@@ -261,7 +261,7 @@ fn assert_ids(target: AnyHarness, session: &RehydrateSession) {
     let id = &session.id;
     let uuid = |s: &str| Uuid::parse_str(s).is_ok();
     match target {
-        AnyHarness::Amp(_) | AnyHarness::Codewhale(_) => {
+        AnyHarness::Amp(_) => {
             unreachable!("atuin writes neither Amp's threads nor Codewhale's sessions")
         }
         // `YYYYMMDD_HHMMSS_<6 hex>`, as Hermes names a session it starts.
@@ -280,6 +280,7 @@ fn assert_ids(target: AnyHarness, session: &RehydrateSession) {
         AnyHarness::Kiro(_) => assert!(uuid(id.strip_prefix("sess_").unwrap_or(id)), "{id}"),
         AnyHarness::Antigravity(_)
         | AnyHarness::ClaudeCode(_)
+        | AnyHarness::Codewhale(_)
         | AnyHarness::Copilot(_)
         | AnyHarness::Vibe(_) => {
             assert!(uuid(id), "{id}");
@@ -300,7 +301,7 @@ fn assert_ids(target: AnyHarness, session: &RehydrateSession) {
         let id = m.source_id.as_str();
         assert!(seen.insert(id), "{id} is used twice");
         match target {
-            AnyHarness::Amp(_) | AnyHarness::Codewhale(_) => {
+            AnyHarness::Amp(_) => {
                 unreachable!("atuin writes neither Amp's threads nor Codewhale's sessions")
             }
             AnyHarness::Hermes(_) => {
@@ -308,6 +309,7 @@ fn assert_ids(target: AnyHarness, session: &RehydrateSession) {
             }
             AnyHarness::Antigravity(_)
             | AnyHarness::ClaudeCode(_)
+            | AnyHarness::Codewhale(_)
             | AnyHarness::Copilot(_)
             | AnyHarness::Grok(_)
             | AnyHarness::Kiro(_)
@@ -424,13 +426,14 @@ fn assert_shape(target: AnyHarness, source: AnyHarness, original: &str, s: &Rehy
             continue;
         }
         let answered: Vec<String> = match target {
-            AnyHarness::Amp(_) | AnyHarness::Codewhale(_) => {
+            AnyHarness::Amp(_) => {
                 unreachable!("atuin writes neither Amp's threads nor Codewhale's sessions")
             }
             // A message of calls, then one of their results.
             AnyHarness::ClaudeCode(_) => ids(&rows[n + 1], true),
             // A message of calls, then a result each.
             AnyHarness::Antigravity(_)
+            | AnyHarness::Codewhale(_)
             | AnyHarness::Grok(_)
             | AnyHarness::Hermes(_)
             | AnyHarness::Pi(_)
@@ -483,7 +486,19 @@ async fn every_pair_continues_in_the_targets_shape(
         VIBE
     )]
     source: AnyHarness,
-    #[values(ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HERMES, KIRO, OPENCODE, PI, VIBE)]
+    #[values(
+        ANTIGRAVITY,
+        CLAUDE,
+        CODEX,
+        COPILOT,
+        GROK,
+        HERMES,
+        KIRO,
+        OPENCODE,
+        PI,
+        VIBE,
+        CODEWHALE
+    )]
     target: AnyHarness,
 ) {
     if source.name() == target.name() {
@@ -548,8 +563,19 @@ async fn written(target: AnyHarness, session: &RehydrateSession) -> Vec<Rehydrat
     let root = dir.path();
     let id = SessionId::from(session.id.clone());
     match target {
-        AnyHarness::Amp(_) | AnyHarness::Codewhale(_) => {
+        AnyHarness::Amp(_) => {
             unreachable!("atuin writes neither Amp's threads nor Codewhale's sessions")
+        }
+        AnyHarness::Codewhale(_) => {
+            let path =
+                codewhale::rehydrate::rehydrate_into(root, &root.join("config.toml"), session)
+                    .unwrap()
+                    .path;
+            assert_eq!(codewhale::session::locate(root, &session.id), Some(path.clone()));
+            let lines: Vec<_> =
+                CodewhaleSession::open(id, path).read().try_collect().await.unwrap();
+            // The title row is the session's, no row of the continuation.
+            rows_of(&lines).into_iter().filter(|r| !r.source_id.starts_with("syn-")).collect()
         }
         AnyHarness::Antigravity(_) => {
             let lines = antigravity::rehydrate::tests::written(root, session).await;
@@ -706,7 +732,19 @@ async fn the_target_reads_back_the_conversation_and_its_parent(
     // Antigravity and Vibe bring reads, edits and commands. Codex brings calls that take text as
     // their input.
     #[values(ANTIGRAVITY, CODEX, VIBE)] source: AnyHarness,
-    #[values(ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HERMES, KIRO, OPENCODE, PI, VIBE)]
+    #[values(
+        ANTIGRAVITY,
+        CLAUDE,
+        CODEWHALE,
+        CODEX,
+        COPILOT,
+        GROK,
+        HERMES,
+        KIRO,
+        OPENCODE,
+        PI,
+        VIBE
+    )]
     target: AnyHarness,
 ) {
     if source.name() == target.name() {
@@ -718,7 +756,18 @@ async fn the_target_reads_back_the_conversation_and_its_parent(
 
     let expected = conversation(&continued.messages);
     let again = conversation(&rows);
-    pretty_assertions::assert_eq!(again, expected);
+    if matches!(target, AnyHarness::Codewhale(_)) {
+        // Codewhale messages have no patch block, so Atuin's patch records do not survive a
+        // snapshot round-trip. The calls, results and text still do.
+        let without_patches = |rows: Vec<(Role, String)>| {
+            rows.into_iter()
+                .filter(|(role, text)| !(matches!(role, Role::Tool) && text.contains(" changed ")))
+                .collect::<Vec<_>>()
+        };
+        pretty_assertions::assert_eq!(without_patches(again), without_patches(expected));
+    } else {
+        pretty_assertions::assert_eq!(again, expected);
+    }
 
     let parents: Vec<_> = rows.iter().filter_map(|r| continued_from_row(r)).collect();
     assert_eq!(parents, vec![(source.name(), original.id.clone())]);

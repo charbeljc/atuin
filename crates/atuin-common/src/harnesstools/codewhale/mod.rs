@@ -4,6 +4,9 @@
 //! variables rather than in a payload of its own shape, so its hook command is plain
 //! `atuin hook codewhale` (see [`hooks`]). It keeps that configuration, and everything else, under
 //! `$CODEWHALE_HOME`, else `~/.codewhale` (Codewhale's `codewhale_paths::codewhale_home`).
+//!
+//! Its sessions are snapshots under `sessions/<id>.json` (see [`session`]); [`rehydrate`] writes
+//! them back out so a continuation or restore can land there.
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +17,7 @@ use crate::dirs::home_dir;
 use crate::path::PathBufExt as _;
 
 pub mod hooks;
+pub mod rehydrate;
 pub mod session;
 
 /// Codewhale's home: `$CODEWHALE_HOME`, else `~/.codewhale`.
@@ -128,10 +132,6 @@ fn configured_mcp_path(config: &Path) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-/// Why atuin can't write a Codewhale session back: it reads the snapshots the harness saves (see
-/// [`session`]), but writes none of them, so a continuation or a fork has nowhere to land.
-pub(crate) const NO_WRITER: &str = "atuin does not write Codewhale's sessions yet";
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Codewhale;
 
@@ -187,13 +187,20 @@ impl Harness for Codewhale {
         session::locate(&session::sessions_dir(), id)
     }
 
-    /// Not, yet: atuin writes no Codewhale snapshot.
-    async fn rehydrate(&self, _session: &RehydrateSession) -> Result<Rehydrated, RehydrateError> {
-        Err(RehydrateError::Unsupported("Codewhale"))
+    async fn rehydrate(&self, session: &RehydrateSession) -> Result<Rehydrated, RehydrateError> {
+        rehydrate::rehydrate(session).await
     }
 
     fn writes_sessions(&self) -> bool {
-        false
+        true
+    }
+
+    fn writes_one_branch(&self) -> bool {
+        true
+    }
+
+    fn restores_fork_links(&self) -> bool {
+        true
     }
 }
 

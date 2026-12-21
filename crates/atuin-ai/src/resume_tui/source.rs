@@ -377,7 +377,8 @@ pub fn harness_arg(harness: HarnessKind) -> Option<&'static str> {
         HarnessKind::Hermes => Some("hermes"),
         HarnessKind::Vibe => Some("vibe"),
         HarnessKind::Antigravity => Some("antigravity"),
-        HarnessKind::Amp | HarnessKind::Codewhale | HarnessKind::Unknown => None,
+        HarnessKind::Codewhale => Some("codewhale"),
+        HarnessKind::Amp | HarnessKind::Unknown => None,
     }
 }
 

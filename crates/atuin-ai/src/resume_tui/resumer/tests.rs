@@ -468,10 +468,27 @@ async fn a_harness_that_cant_rehydrate_says_so(dirs: Dirs) {
     );
 }
 
-/// A read-only harness resumes its native snapshot directly, without catch-up, restore or fork.
+/// A read-only harness resumes without catch-up or fork; Codewhale now has a writer, so its
+/// copy catches up, restores from sync and forks.
 #[rstest]
 #[tokio::test]
-async fn a_read_only_harness_resumes_its_snapshot_without_catch_up(dirs: Dirs) {
+async fn a_read_only_harness_resumes_without_catch_up_or_fork(dirs: Dirs) {
+    let machine = FakeMachine::default();
+    let resumer_for_amp = resumer(&dirs, &machine);
+    let session = row(HarnessKind::Amp, "thr_01", &dirs.elsewhere, false);
+
+    let resume = resumer_for_amp.plan(&session).await.unwrap();
+    assert_eq!(resume.plan.program, "amp");
+    assert!(!resume.catch_up, "read-only harness has no sync catch-up");
+    assert!(resume.restore.is_none());
+    assert!(!resumer_for_amp.can_fork(&session));
+    let fork = resumer_for_amp.fork(&Worked, &session, ForkFrom::default()).await;
+    assert_eq!(fork, Err(NotResumable::NoWriter("Amp")));
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_codewhale_copy_catches_up_and_a_missing_one_restores(dirs: Dirs) {
     let machine = FakeMachine {
         found: HashMap::from([(
             "sess_01a19e1c".to_owned(),
@@ -485,17 +502,20 @@ async fn a_read_only_harness_resumes_its_snapshot_without_catch_up(dirs: Dirs) {
     let resume = resumer_for_codewhale.plan(&session).await.unwrap();
     assert_eq!(resume.plan.program, "codewhale");
     assert_eq!(resume.plan.args, ["--resume", "sess_01a19e1c"]);
-    assert!(!resume.catch_up, "read-only harness has no sync catch-up");
+    assert!(resume.catch_up, "a Codewhale writer can catch the copy up");
     assert!(resume.restore.is_none());
-    assert!(!resumer_for_codewhale.can_fork(&session));
+    assert!(resumer_for_codewhale.can_fork(&session));
 
     let missing_machine = FakeMachine::default();
     let missing_resumer = resumer(&dirs, &missing_machine);
     let missing_session = row(HarnessKind::Codewhale, "sess_01a19e1c", &dirs.elsewhere, false);
-    let missing = missing_resumer.plan(&missing_session).await;
-    assert_eq!(missing, Err(NotResumable::NoWriter("Codewhale")));
+    let missing = missing_resumer.plan(&missing_session).await.unwrap();
+    assert_eq!(missing.plan.program, "codewhale");
+    assert!(!missing.catch_up);
+    assert!(missing.restore.is_some(), "a missing Codewhale copy is restored from sync");
+
     let fork = resumer_for_codewhale.fork(&Worked, &session, ForkFrom::default()).await;
-    assert_eq!(fork, Err(NotResumable::NoWriter("Codewhale")));
+    assert!(fork.is_ok(), "a Codewhale fork is written out: {fork:?}");
 }
 
 #[rstest]
@@ -768,6 +788,7 @@ async fn only_other_installed_harnesses_are_offered(dirs: Dirs) {
     let session = row(HarnessKind::ClaudeCode, "abc-123", &dirs.elsewhere, false);
     assert_eq!(resumer.continue_targets(&session), [
         HarnessKind::Codex,
+        HarnessKind::Codewhale,
         HarnessKind::Copilot,
         HarnessKind::Grok,
         HarnessKind::Hermes,

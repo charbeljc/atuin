@@ -1140,6 +1140,8 @@ mod tests {
 
         let cli = Cli::try_parse_from(["resume", "7f3c9a12", "--in", "opencode"]).unwrap();
         assert_eq!(cli.cmd.continue_in, Some(HarnessArg::Opencode));
+        let cli = Cli::try_parse_from(["resume", "7f3c9a12", "--in", "codewhale"]).unwrap();
+        assert_eq!(cli.cmd.continue_in, Some(HarnessArg::Codewhale));
         assert!(Cli::try_parse_from(["resume", "7f3c9a12", "--in", "cursor"]).is_err());
         assert!(Cli::try_parse_from(["resume", "7f3c9a12", "--in", "amp"]).is_err());
     }

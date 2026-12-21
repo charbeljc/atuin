@@ -113,7 +113,7 @@ agent's, with `--harness`), and running it again imports only what's new.
 
 ## Supported agents and capabilities
 
-- **Supported coding agents:** 12 harnesses (11 locally stored agents with full
+- **Supported coding agents:** 13 harnesses (12 locally stored agents with full
   cross-machine restore, `--fork`, and `--in` continue-in handoff, plus Amp with
   capture, native resume, and continue-out).
 - **End-to-end encrypted sync:** **Yes** — opt-in client-side E2EE via Atuin
@@ -121,7 +121,7 @@ agent's, with `--harness`), and running it again imports only what's new.
 - **MCP server (`atuin mcp`):** **Yes** — run `atuin setup --only --mcp` to
   register Atuin's local stdio MCP server (`atuin_threads_search`,
   `atuin_threads_list`, `atuin_threads_read`, `atuin_history`, `atuin_output`,
-  `atuin_output_search`) with any of the 12 supported agents.
+  `atuin_output_search`) with any of the 13 supported agents.
 - **Atuin Hub for teams:** Opt-in web UI and organization-wide MCP search via
   `atuin setup --hub` (configured per repository with `.atuin.lua`).
 
@@ -129,6 +129,7 @@ agent's, with `--harness`), and running it again imports only what's new.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Claude Code** | `claude-code`, `claude` | Yes | Yes | Yes | Yes | Yes | Yes |
 | **Codex** | `codex` | Yes | Yes | Yes | Yes | Yes | Yes |
+| **Codewhale** | `codewhale` | Yes | Yes | Yes | Yes | Yes | Yes |
 | **opencode** | `opencode` | Yes | Yes | Yes | Yes | Yes | Yes |
 | **GitHub Copilot CLI** | `copilot` | Yes | Yes | Yes | Yes | Yes | Yes |
 | **Antigravity (`agy`)** | `antigravity`, `agy` | Yes (CLI only) | Yes | Yes | Yes | No | Yes |
@@ -527,8 +528,8 @@ back.
 - Right under it, forking writes the session out as a new session of the same
   agent, with the same history, tool calls and all, and resumes that. The
   original is left as it is. The fork is linked to it the way the agent links
-  its own forks (Claude Code's `forkedFrom`, Codex's `forked_from_id`, Grok
-  Build's `parent_session_id`, Hermes Agent's `_branched_from`, Kiro's
+  its own forks (Claude Code's `forkedFrom`, Codex's `forked_from_id`, Codewhale's
+  `parent_session_id`, Grok Build's `parent_session_id`, Hermes Agent's `_branched_from`, Kiro's
   `parentSessionId`, Pi's `parentSession`, Antigravity's parent reference;
   Copilot's start event gets a note it keeps; opencode gets a line it keeps
   from the model), so it's
@@ -590,7 +591,7 @@ synced messages:
   `switched to @3f9a12bc's branch: 24 messages (your copy is at ...)`. Atuin
   never deletes these copies. The branch this copy was on stays in Atuin too,
   so forking it brings it back.
-  Claude Code, Codex, Copilot, Grok Build, Kiro and Pi sessions can switch.
+  Claude Code, Codex, Codewhale, Copilot, Grok Build, Kiro and Pi sessions can switch.
   These can only fork, and get no switch line: a Codex session that was
   reverted, so its history spans several files, or that Codex wrote in its
   older format; a Pi session file
