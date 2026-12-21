@@ -7,39 +7,34 @@
 //!
 //! - `metadata`: the session's `id`, `title`, `model`, `model_provider`, `workspace`,
 //!   `created_at` and `updated_at` (RFC 3339), and `total_tokens`, the call totals.
-//! - `messages`: the transcript flat, `{role, content}` with blocks of type `text`, `thinking`,
-//!   `tool_use` and `tool_result` (an Anthropic-like shape). `messages` is the branch the
-//!   session resumes; `journal` holds the tree behind it (`entries[].id`/`parent_id`), which the
-//!   reader skips — sync sees a fork of a Codewhale session as a session of its own anyway.
-//! - `turn_outcomes` (checkpoints only): a turn that failed, as an error row.
+//! - `journal`: the append-only tree behind `messages`; its active branch (following `leaf_id`
+//!   and `parent_id`) provides each message's stable id and `created_at` timestamp. Branches not on
+//!   the active leaf are skipped. Sync sees a fork of a Codewhale session as a session of its own
+//!   anyway.
+//! - `turn_outcomes` (checkpoints only): a turn that failed, as an error row placed after the
+//!   messages it followed.
 //!
-//! Everything else is bookkeeping, skipped: `schema_version`, `journal` (the rows `messages`
-//! covers, with no timestamps of their own), `leaf_id`, `artifacts`, `work_state` and the
-//! `cost` accounting inside `metadata`.
+//! Everything else is bookkeeping, skipped: `schema_version`, `artifacts`, `work_state`
+//! and the `cost` accounting inside `metadata`.
 //!
-//! **Timestamps.** No message carries one. The reader stamps every row with the session's
-//! `updated_at`: capture stores each row as soon as it has a timestamp, and a snapshot is one
-//! write, so all of a snapshot's rows arriving with the session's latest update is the closest
-//! the file says. The `title` row, and a failed turn's error row, are stamped with the file's
-//! modification time, when they name their own moment.
+//! **Timestamps.** A message uses its active journal entry's `created_at`; rows without one (and
+//! legacy snapshots without a journal) fall back to `metadata.updated_at`, then the file's
+//! modification time. A failed turn uses `ended_at` when present.
 //!
-//! **Checkpoint.** A checkpoint's position is the message's index in `messages` (0-based), and
-//! its digest is the row's id. Messages the file gains are appended (an index past a checkpoint
-//! the file still holds is the same message it was taken after), and Codewhale rewriting a
-//! snapshot drops nothing behind the resume point, so a read resumes in place; a snapshot whose
-//! message at the checkpoint's index no longer is that row reads from the start, as the
-//! contract says. A row of the reader's own (see the title below) sits past the last message.
+//! **Checkpoint.** A checkpoint's position is an order in the snapshot stream: messages and
+//! failed-turn outcomes have stable orders, and the title checkpoint names the boundary after the
+//! messages and outcomes it closes. Its digest is the row's id. A followed read resumes from the
+//! snapshot's end while the last row it yielded is still present; a snapshot whose checkpoint row
+//! is gone reads from the start, as the contract says.
 //!
 //! **Following.** The daemon hands a snapshot written again to a new read. That read goes on from
-//! the message it last yielded, which the file still holds at its index, and yields only what
-//! the file gained; one whose row at that position is no longer the one it read stores nothing
-//! past it, and starts over instead.
+//! the snapshot's end while its last yielded row is still present, and yields only what the file
+//! gained; one whose row is no longer there starts over instead.
 //!
-//! **Titles.** `metadata.title` is the session's name ("New Session" until Codewhale generates
-//! one). The reader yields it as a synthetic row of its own whenever it changed — a
-//! [`TitleSource::Generated`] title when the file was written, and the same content-addressed
-//! row on every re-read, as the reader template does. It closes the read, past the messages it
-//! names, so a checkpoint taken at it leaves no message behind it.
+//! **Titles.** `metadata.title` is the session's name (the placeholder "New Session" is ignored).
+//! The reader yields it as a synthetic row of its own, a [`TitleSource::Generated`] title or a
+//! [`TitleSource::Named`] title when `title_is_custom` is true, with a content-addressed id so
+//! every re-read resolves to the row already stored. It closes the read.
 //!
 //! **No usage per call.** The file records no per-message token counts; `metadata.total_tokens`
 //! is the session's aggregate, which the reader leaves out (a per-row `Usage` would count the
@@ -47,6 +42,7 @@
 //!
 //! [`TitleSource::Generated`]: crate::harnesstools::session::model::TitleSource::Generated
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -249,11 +245,27 @@ pub struct CodewhaleSession {
 /// One parsed snapshot: what the reader reads before walking its messages.
 #[derive(Debug, Default)]
 struct Snapshot {
-    /// The rows to yield, in file order, each with its id and the index it sits at.
+    /// The rows to yield, in file order, each with its id and order.
     rows: Vec<CodewhaleMessage>,
-    /// How many messages the file's `messages` array held: the position a reader-named row's
-    /// checkpoint sits past.
-    messages_len: usize,
+    /// The order just past the snapshot's messages and outcomes, where a followed read resumes.
+    end_order: u64,
+}
+
+/// The order bit separating messages from outcomes at the same message boundary. Outcomes at
+/// `after_message_count = N` sort before message `N`; the remaining low bits are the outcome's
+/// ordinal in that bucket.
+const MESSAGE_ORDER_BIT: u64 = 1 << 31;
+
+fn message_order(index: usize) -> u64 {
+    ((index as u64) << 32) | MESSAGE_ORDER_BIT
+}
+
+fn outcome_order(after: usize, ordinal: usize) -> u64 {
+    ((after as u64) << 32) | ordinal as u64
+}
+
+fn end_order(messages_len: usize, outcomes_at_end: usize) -> u64 {
+    ((messages_len as u64) << 32) | outcomes_at_end as u64
 }
 
 /// One conversation row of a snapshot: a message, or a row of the reader's own (the title).
@@ -262,8 +274,14 @@ pub struct CodewhaleMessage {
     /// The row's id: a journal entry's id where the file gives one, else content-addressed.
     id: Option<MessageId>,
     /// The index of this message in the file's `messages` array; `None` for a row of the
-    /// reader's own (a title), which sits beside the tree (see the module docs).
+    /// reader's own (a title or failed turn).
+    #[allow(dead_code)]
     index: Option<usize>,
+    /// The row's position in the ordered snapshot stream (messages, failed-turn outcomes and the
+    /// title), used to resume a checkpoint without treating a synthetic row as a message index.
+    order: u64,
+    /// The position a checkpoint taken at this row resumes from.
+    checkpoint_at: u64,
     /// The row before this one in `messages` (the branch the snapshot holds), under its own
     /// id, and `None` on a title or error row.
     parent_row: Option<MessageId>,
@@ -331,25 +349,56 @@ impl Message for CodewhaleMessage {
 
 impl CodewhaleMessage {}
 
-/// The message id of the message at `index` of a snapshot: the journal's id when the entry is
+/// The message id of the active message at `index`: its journal entry's id when the entry is
 /// there, else a position-based one the reader makes.
 ///
-/// A position-based id survives a re-read of the same file (the same index, the same message),
-/// and a snapshot that only appends keeps it; a rewritten snapshot that moves rows mints ids
-/// again, and the checkpoint's digest says whether a resume is in place anyway.
-fn message_id(entries: &[Value], index: usize) -> MessageId {
-    // The journal holds one entry per message of the branch, in order, where the writer kept
-    // them (see the module docs): its `id` is the row's own.
-    let id = entries
-        .get(index)
-        .filter(|entry| entry.get("kind").and_then(Value::as_str) == Some("message"))
-        .and_then(|entry| entry.get("id"))
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty());
+/// The journal is a tree; `messages` is its active root-to-leaf projection. Entries not on the
+/// active branch, or non-message entries before it, must not shift the ids of the messages.
+fn message_id(entry: Option<&Value>, index: usize) -> MessageId {
+    let id =
+        entry.and_then(|entry| entry.get("id")).and_then(Value::as_str).filter(|id| !id.is_empty());
     match id {
         Some(id) => MessageId::from(id.to_owned()),
         None => MessageId::from(format!("{SYNTHETIC}idx-{index:08x}")),
     }
+}
+
+/// The journal entries on the active branch from root to `leaf_id`.
+fn active_journal_entries<'a>(
+    entries: &'a [Value],
+    leaf_id: Option<&str>,
+) -> Option<Vec<&'a Value>> {
+    let leaf_id = leaf_id?;
+    let index: HashMap<&str, &Value> =
+        entries.iter().filter_map(|entry| Some((entry.get("id")?.as_str()?, entry))).collect();
+    let mut path = Vec::new();
+    let mut seen = HashSet::new();
+    let mut current = Some(leaf_id);
+    while let Some(id) = current {
+        if !seen.insert(id) {
+            break;
+        }
+        let entry = index.get(id)?;
+        path.push(*entry);
+        current = entry.get("parent_id").and_then(Value::as_str);
+    }
+    path.reverse();
+    Some(path)
+}
+
+/// The active journal entries aligned with `messages`, when the snapshot has a journal we can
+/// align; otherwise the caller falls back to position ids.
+fn entries_for_messages<'a>(
+    entries: &'a [Value],
+    leaf_id: Option<&str>,
+    messages_len: usize,
+) -> Option<Vec<&'a Value>> {
+    if let Some(path) = active_journal_entries(entries, leaf_id)
+        && path.len() == messages_len
+    {
+        return Some(path);
+    }
+    (entries.len() == messages_len).then(|| entries.iter().collect())
 }
 
 /// `{role, content}` message block types the reader reads. The rest (`Other`) passes through.
@@ -410,7 +459,7 @@ impl CodewhaleSession {
     }
 
     /// The snapshot's rows and stamps, as the file says it now. The whole file is read at once:
-    /// Codewhale writes a snapshot whole, and an index-based checkpoint only makes sense of
+    /// Codewhale writes a snapshot whole, and an order-based checkpoint only makes sense of
     /// `messages` as it now stands.
     fn read_snapshot(&self) -> Result<Snapshot, MessageError> {
         let bytes = std::fs::read(&self.path)
@@ -424,6 +473,8 @@ impl CodewhaleSession {
             #[serde(default)]
             journal: Value,
             #[serde(default)]
+            leaf_id: Option<Value>,
+            #[serde(default)]
             turn_outcomes: Option<Value>,
         }
         let file: Envelope = serde_json::from_slice(&bytes)
@@ -433,11 +484,17 @@ impl CodewhaleSession {
         let messages = file.messages.as_array().cloned().unwrap_or_default();
         let entries =
             file.journal.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
+        let leaf_id = file
+            .leaf_id
+            .as_ref()
+            .and_then(Value::as_str)
+            .or_else(|| file.journal.get("leaf_id").and_then(Value::as_str));
+        let active_entries = entries_for_messages(&entries, leaf_id, messages.len());
         let model = metadata.get("model").and_then(Value::as_str).map(str::to_owned);
         let provider = metadata.get("model_provider").and_then(Value::as_str).map(str::to_owned);
         let cwd = metadata.get("workspace").and_then(Value::as_str).map(PathBuf::from);
-        // Every conversation row is stamped with the session's `updated_at` (see the module
-        // docs); the fallback, for an unnamed field, is the file's modification time.
+        // Rows without their own timestamp use the session's `updated_at`, else the file's
+        // modification time (see the module docs).
         let stamped_at = metadata
             .get("updated_at")
             .and_then(Value::as_str)
@@ -445,9 +502,70 @@ impl CodewhaleSession {
             .or_else(|| {
                 Timestamp::try_from(std::fs::metadata(&self.path).ok()?.modified().ok()?).ok()
             });
-        let title = metadata.get("title").and_then(Value::as_str).filter(|title| !title.is_empty());
 
-        let mut rows = Vec::with_capacity(messages.len() + 1);
+        // Failed turns are placed after the messages they followed, not all at the end.
+        let mut outcome_buckets: Vec<Vec<(usize, Value)>> = vec![Vec::new(); messages.len() + 1];
+        if let Some(outcomes) = file.turn_outcomes.and_then(|o| o.as_array().cloned()) {
+            for outcome in outcomes {
+                if outcome.get("error").and_then(Value::as_str).is_none_or(str::is_empty) {
+                    continue;
+                }
+                let after = outcome
+                    .get("after_message_count")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(messages.len())
+                    .min(messages.len());
+                let ordinal = outcome_buckets[after].len();
+                outcome_buckets[after].push((ordinal, outcome));
+            }
+        }
+
+        let add_outcome = |after: usize,
+                           ordinal: usize,
+                           outcome: &Value|
+         -> Option<CodewhaleMessage> {
+            let error = outcome.get("error")?.as_str().filter(|e| !e.is_empty())?;
+            let ended_at = outcome
+                .get("ended_at")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<Timestamp>().ok());
+            let status = outcome.get("status").and_then(Value::as_str).unwrap_or_default();
+            let key = format!(
+                "{after}|{ordinal}|{}|{status}|{error}",
+                ended_at.map(|at| at.to_string()).unwrap_or_default()
+            );
+            let id =
+                format!("{SYNTHETIC}outcome-{:016x}", xxhash_rust::xxh3::xxh3_64(key.as_bytes()));
+            let order = outcome_order(after, ordinal);
+            Some(CodewhaleMessage {
+                id: Some(MessageId::from(id)),
+                index: None,
+                order,
+                checkpoint_at: order,
+                parent_row: None,
+                role: Role::System,
+                content: vec![Content::Error(error.to_owned())],
+                model: model.clone(),
+                provider: provider.clone(),
+                turn_id: None,
+                stop_reason: Some(StopReason::Error),
+                title: None,
+                at: ended_at.or(stamped_at),
+                cwd: cwd.clone(),
+            })
+        };
+
+        let mut rows = Vec::with_capacity(
+            messages.len()
+                + outcome_buckets.iter().map(Vec::len).sum::<usize>()
+                + usize::from(
+                    metadata
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .is_some_and(|title| !title.trim().is_empty() && title != "New Session"),
+                ),
+        );
 
         // A turn's rows belong to one model call; the file names no turn, so the reader keys
         // one on the run of assistant rows it sits in.
@@ -455,6 +573,11 @@ impl CodewhaleSession {
         let mut last_was_assistant = false;
         let mut previous: Option<MessageId> = None;
         for (index, message) in messages.iter().enumerate() {
+            for (ordinal, outcome) in &outcome_buckets[index] {
+                if let Some(row) = add_outcome(index, *ordinal, outcome) {
+                    rows.push(row);
+                }
+            }
             let role = match message.get("role").and_then(Value::as_str) {
                 Some("user") => Role::User,
                 Some("assistant") => Role::Assistant,
@@ -477,10 +600,19 @@ impl CodewhaleSession {
                 }
             });
             let turn_id = (role == Role::Assistant).then(|| format!("turn-{turn}"));
-            let id = message_id(&entries, index);
+            let entry = active_entries.as_ref().and_then(|entries| entries.get(index).copied());
+            let id = message_id(entry, index);
+            let at = entry
+                .and_then(|entry| entry.get("created_at"))
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<Timestamp>().ok())
+                .or(stamped_at);
+            let order = message_order(index);
             rows.push(CodewhaleMessage {
                 id: Some(id.clone()),
                 index: Some(index),
+                order,
+                checkpoint_at: order,
                 parent_row: previous.clone(),
                 role,
                 content,
@@ -489,55 +621,42 @@ impl CodewhaleSession {
                 turn_id,
                 stop_reason,
                 title: None,
-                at: stamped_at,
+                at,
                 cwd: cwd.clone(),
             });
             previous = Some(id);
         }
 
-        // A checkpoint's failed turn: the file names it in `turn_outcomes`, which checkpoints
-        // write and publications may leave out.
-        if let Some(outcomes) = file.turn_outcomes.and_then(|o| o.as_array().cloned()) {
-            for outcome in outcomes {
-                let Some(error) =
-                    outcome.get("error").and_then(Value::as_str).filter(|e| !e.is_empty())
-                else {
-                    continue;
-                };
-                let at = outcome
-                    .get("ended_at")
-                    .and_then(Value::as_str)
-                    .and_then(|s| s.parse::<Timestamp>().ok())
-                    .or(stamped_at);
-                rows.push(CodewhaleMessage {
-                    id: None,
-                    index: None,
-                    parent_row: None,
-                    role: Role::System,
-                    content: vec![Content::Error(error.to_owned())],
-                    model: model.clone(),
-                    provider: provider.clone(),
-                    turn_id: None,
-                    stop_reason: Some(StopReason::Error),
-                    title: None,
-                    at,
-                    cwd: cwd.clone(),
-                });
+        for (ordinal, outcome) in &outcome_buckets[messages.len()] {
+            if let Some(row) = add_outcome(messages.len(), *ordinal, outcome) {
+                rows.push(row);
             }
         }
+        let end = end_order(messages.len(), outcome_buckets[messages.len()].len());
 
         // The title row closes the read, under a content-addressed id so every re-read resolves
-        // to the row already stored. It sits past every message: a checkpoint taken at it then
-        // names a position no message is behind, so a read resumed from it skips none.
+        // to the row already stored. Its checkpoint is the boundary after the messages and failed
+        // turns it names, so a read resumed from it starts at the messages gained since.
+        let title = metadata
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|title| !title.trim().is_empty() && *title != "New Session");
         if let Some(title) = title {
-            let change = TitleChange::new(TitleSource::Generated, title);
-            let id = format!(
-                "{SYNTHETIC}title-{:016x}",
-                xxhash_rust::xxh3::xxh3_64(change.text.as_deref().unwrap_or_default().as_bytes())
-            );
+            let source =
+                if metadata.get("title_is_custom").and_then(Value::as_bool).unwrap_or(false) {
+                    TitleSource::Named
+                } else {
+                    TitleSource::Generated
+                };
+            let change = TitleChange::new(source, title);
+            let key = format!("{source:?}:{}", change.text.as_deref().unwrap_or_default());
+            let id =
+                format!("{SYNTHETIC}title-{:016x}", xxhash_rust::xxh3::xxh3_64(key.as_bytes()));
             rows.push(CodewhaleMessage {
                 id: Some(MessageId::from(id)),
                 index: None,
+                order: u64::MAX,
+                checkpoint_at: end,
                 parent_row: None,
                 role: Role::System,
                 content: Vec::new(),
@@ -553,17 +672,17 @@ impl CodewhaleSession {
 
         Ok(Snapshot {
             rows,
-            messages_len: messages.len(),
+            end_order: end,
         })
     }
 
-    /// The messages of the snapshot from index `start`, each with the checkpoint just past it,
+    /// The messages of the snapshot from order `start`, each with the checkpoint just past it,
     /// following the file when `changes` is given. `over` says a read that was handed a
-    /// checkpoint whose message the file no longer holds started over instead; `digest` is that
+    /// checkpoint whose row the file no longer holds started over instead; `digest` is that
     /// checkpoint's, checked against the row it names before the read goes on from it.
     fn messages_at(
         self,
-        start: usize,
+        start: u64,
         mut over: bool,
         mut digest: Option<u64>,
     ) -> impl Stream<Item = Result<(Checkpoint, CodewhaleMessage), MessageError>> + Send + 'static
@@ -571,9 +690,11 @@ impl CodewhaleSession {
         async_stream::stream! {
             let mut changes = self.changes.clone();
             let mut start = start;
-            // The message row this read stopped at: a snapshot written again reads on from it
-            // only while it still holds that row at that index.
-            let mut reached: Option<(usize, String)> = None;
+            // The last row yielded by the previous snapshot read. A snapshot written again reads
+            // on from its end only while it still holds that row.
+            let mut followed: Option<String> = None;
+            // The title row already yielded; an unchanged title is not emitted again.
+            let mut last_title: Option<String> = None;
             loop {
                 let snapshot = match self.read_snapshot() {
                     Ok(snapshot) => snapshot,
@@ -591,76 +712,65 @@ impl CodewhaleSession {
                     }
                 };
 
-                // Where this read may go on from: past a checkpoint's row while the file still
-                // holds it there, and past what a previous read of the file yielded while the
-                // row it stopped at is still the one at its index. What the file dropped, moved
-                // or rewrote is read again from its start, as the checkpoint contract says.
-                let messages_len = snapshot.messages_len;
-                let held = match (&reached, start) {
-                    (_, 0) => true,
-                    (Some((index, id)), _) => {
-                        snapshot.rows.iter().find(|row| row.index == Some(*index)).and_then(|row| {
-                            row.id().map(|id| id.to_string())
-                        }).as_deref() == Some(id.as_str())
-                    }
-                    (None, at) => digest.is_some_and(|digest| {
-                        // A message row's checkpoint names its index; a reader-named row's (the
-                        // title, a failed turn) sits past the last message, and names one of
-                        // those rows instead.
-                        let named = if at < messages_len {
-                            snapshot.rows.iter().find(|row| row.index == Some(at))
+                let held = if let Some(id) = &followed {
+                    snapshot.rows.iter().any(|row| {
+                        row.id().map(|row_id| row_id.to_string()).as_deref() == Some(id.as_str())
+                    })
+                } else if start == 0 {
+                    true
+                } else if let Some(digest) = digest {
+                    if let Some(row) = snapshot.rows.iter().find(|row| {
+                        row.id().is_some_and(|id| {
+                            let id = id.to_string();
+                            xxhash_rust::xxh3::xxh3_64(id.as_bytes()) == digest
+                        })
+                    }) {
+                        if row.title.is_some() {
+                            last_title = row.id().map(|id| id.to_string());
                         } else {
-                            snapshot.rows.iter().find(|row| row.index.is_none())
-                        };
-                        named
-                            .and_then(|row| row.id().map(|id| id.to_string()))
-                            .is_some_and(|id| xxhash_rust::xxh3::xxh3_64(id.as_bytes()) == digest)
-                    }),
+                            start = row.order;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
                 };
                 if !held {
                     start = 0;
                     over = true;
-                    reached = None;
+                    last_title = None;
                 }
                 digest = None;
 
-                for row in snapshot
-                    .rows
-                    .into_iter()
-                    .filter(|row| {
-                        // A resume from `start` (a message index) starts at the message there.
-                        // Rows of the reader's own (a title, a failed turn) are not messages;
-                        // they come again on every read, a resume's included.
-                        row.index.is_none_or(|index| index >= start)
-                    })
-                {
-                    // A conversation row's checkpoint sits at its index, and names its id; a
-                    // reader-named row's sits past the last message, keyed on the row itself.
-                    let id = row
-                        .id()
-                        .map(|id| id.to_string())
-                        .unwrap_or_default();
-                    let checkpoint = match row.index {
-                        Some(index) => Checkpoint::new(index as u64, id.as_bytes()),
-                        None => Checkpoint::new(messages_len as u64, id.as_bytes()),
-                    };
-                    if let Some(index) = row.index {
-                        reached = Some((index, id));
+                let mut last_id: Option<String> = None;
+                for row in snapshot.rows.into_iter().filter(|row| row.order >= start) {
+                    let id = row.id().map(|id| id.to_string()).unwrap_or_default();
+                    if row.title.is_some() {
+                        if last_title.as_deref() == Some(id.as_str()) {
+                            continue;
+                        }
+                        last_title = Some(id.clone());
                     }
+                    let checkpoint = Checkpoint::new(row.checkpoint_at, id.as_bytes());
+                    last_id = Some(id);
                     yield Ok((checkpoint.started_over(over), row));
                 }
+                let next_start = snapshot.end_order;
                 // A one-shot read ends here; a followed one waits for the next write and reads
-                // on from the file's end, as the messages it held are stored. A snapshot
-                // rewritten so that it no longer holds the row this read stopped at starts
-                // over above, on the read that follows.
+                // on from the file's end, as the messages it held are stored.
                 let Some(watch) = changes.as_mut() else {
                     return;
                 };
                 if watch.changed().await.is_err() {
                     return;
                 }
-                start = messages_len;
+                start = next_start;
                 over = false;
+                if last_id.is_some() {
+                    followed = last_id;
+                }
             }
         }
     }
@@ -678,10 +788,10 @@ impl Session for CodewhaleSession {
         from: Option<Checkpoint>,
     ) -> impl Stream<Item = Result<(Checkpoint, CodewhaleMessage), MessageError>> + Send + 'static
     {
-        // A checkpoint's position is a message index (see the module docs). Its digest says
-        // which row that is: one the file no longer holds there reads from the start, as the
-        // contract says.
-        let start = from.map(|from| usize::try_from(from.at).unwrap_or(usize::MAX)).unwrap_or(0);
+        // A checkpoint's position is an order in the snapshot stream (see the module docs). Its
+        // digest says which row that is: one the file no longer holds reads from the start, as
+        // the contract says.
+        let start = from.map(|from| from.at).unwrap_or(0);
         let over = from.is_some() && start == 0;
         let digest = from.filter(|_| start > 0).map(|from| from.digest);
         self.messages_at(start, over, digest)
@@ -716,6 +826,7 @@ mod tests {
 
     const PING: &str = include_str!("../../../tests/fixtures/codewhale/ping.json");
     const CHECKPOINT: &str = include_str!("../../../tests/fixtures/codewhale/checkpoint.json");
+    const BRANCHED: &str = include_str!("../../../tests/fixtures/codewhale/branched.json");
 
     fn pool() -> BlockingPool {
         BlockingPool::new(NonZeroUsize::MIN)
@@ -913,6 +1024,130 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
+    async fn reads_the_active_journal_branch_and_entry_timestamps() {
+        let root = root_with("1a7db9b1", BRANCHED);
+        let messages = read_all(root.path(), "1a7db9b1").await;
+        let ids: Vec<String> = messages
+            .iter()
+            .filter(|m| m.index.is_some())
+            .map(|m| m.id().unwrap().to_string())
+            .collect();
+        assert_eq!(ids, ["sys0", "e1", "e2", "e3", "e4"]);
+
+        let stamp = |value: &str| value.parse::<Timestamp>().unwrap();
+        assert_eq!(messages[0].timestamp(), Some(stamp("2026-11-14T06:00:00Z")));
+        assert_eq!(messages[1].timestamp(), Some(stamp("2026-11-14T06:00:10Z")));
+        assert_eq!(messages[3].timestamp(), Some(stamp("2026-11-14T06:00:20Z")));
+
+        let error_at = messages
+            .iter()
+            .position(|m| matches!(m.content().first(), Some(Content::Error(_))))
+            .expect("the failed turn is present");
+        assert_eq!(error_at, 2, "after the two messages it followed");
+        assert_eq!(messages[error_at].index, None);
+        let error_id = messages[error_at].id().unwrap();
+        let again = read_all(root.path(), "1a7db9b1").await;
+        assert_eq!(again[error_at].id(), Some(error_id), "stable failed-turn id");
+
+        let title = messages.last().unwrap().title().unwrap();
+        assert_eq!(title.text.as_deref(), Some("Branch test"));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_title_checkpoint_resumes_at_the_new_messages() {
+        let root = root_with("1a7db9b1", PING);
+        let path = locate(root.path(), "1a7db9b1").unwrap();
+        let rows: Vec<(Checkpoint, CodewhaleMessage)> =
+            CodewhaleSession::open(SessionId::from("1a7db9b1".to_owned()), path.clone())
+                .messages_from(None)
+                .try_collect()
+                .await
+                .unwrap();
+        let title_checkpoint = rows.last().unwrap().0;
+
+        let mut file: Value = serde_json::from_str(PING).unwrap();
+        file["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role": "user", "content": [{"type": "text", "text": "again"}]}));
+        std::fs::write(root.path().join("1a7db9b1.json"), file.to_string()).unwrap();
+
+        let resumed: Vec<(Checkpoint, CodewhaleMessage)> =
+            CodewhaleSession::open(SessionId::from("1a7db9b1".to_owned()), path)
+                .messages_from(Some(title_checkpoint))
+                .try_collect()
+                .await
+                .unwrap();
+        assert_eq!(
+            resumed.iter().map(|(_, row)| row.index).collect::<Vec<_>>(),
+            [Some(4)],
+            "only the new message, not the whole transcript or the unchanged title"
+        );
+        assert!(resumed.iter().all(|(checkpoint, _)| checkpoint.generation == 0));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_title_checkpoint_with_failed_turns_does_not_replay_them() {
+        let root = root_with("1a7db9b1", BRANCHED);
+        let path = locate(root.path(), "1a7db9b1").unwrap();
+        let rows: Vec<(Checkpoint, CodewhaleMessage)> =
+            CodewhaleSession::open(SessionId::from("1a7db9b1".to_owned()), path.clone())
+                .messages_from(None)
+                .try_collect()
+                .await
+                .unwrap();
+        let title_checkpoint = rows.last().unwrap().0;
+
+        let mut file: Value = serde_json::from_str(BRANCHED).unwrap();
+        file["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role": "user", "content": [{"type": "text", "text": "new"}]}));
+        std::fs::write(root.path().join("1a7db9b1.json"), file.to_string()).unwrap();
+
+        let resumed: Vec<(Checkpoint, CodewhaleMessage)> =
+            CodewhaleSession::open(SessionId::from("1a7db9b1".to_owned()), path)
+                .messages_from(Some(title_checkpoint))
+                .try_collect()
+                .await
+                .unwrap();
+        assert_eq!(
+            resumed.iter().map(|(_, row)| row.index).collect::<Vec<_>>(),
+            [Some(5)],
+            "the failed-turn row stays stored, not replayed"
+        );
+        assert!(
+            resumed
+                .iter()
+                .all(|(_, row)| !matches!(row.content().first(), Some(Content::Error(_)))),
+            "the failed-turn row stays stored, not replayed"
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_placeholder_title_is_ignored_and_a_custom_title_is_named() {
+        let root = root_with("1a7db9b1", PING);
+        let file_path = root.path().join("1a7db9b1.json");
+        let mut file: Value = serde_json::from_str(PING).unwrap();
+        file["metadata"]["title"] = json!("New Session");
+        std::fs::write(&file_path, file.to_string()).unwrap();
+        let messages = read_all(root.path(), "1a7db9b1").await;
+        assert!(messages.iter().all(|m| m.title().is_none()));
+
+        file["metadata"]["title"] = json!("My title");
+        file["metadata"]["title_is_custom"] = json!(true);
+        std::fs::write(&file_path, file.to_string()).unwrap();
+        let messages = read_all(root.path(), "1a7db9b1").await;
+        let title = messages.last().unwrap().title().unwrap();
+        assert_eq!(title.source, TitleSource::Named);
+        assert_eq!(title.text.as_deref(), Some("My title"));
+    }
+
+    #[rstest]
+    #[tokio::test]
     async fn checkpoints_resume_in_place() {
         let root = root_with("1a7db9b1", PING);
         let path = locate(root.path(), "1a7db9b1").unwrap();
@@ -926,7 +1161,7 @@ mod tests {
             third = Some(stream.next().await.unwrap().unwrap().0);
         }
         let checkpoint = third.unwrap();
-        assert_eq!(checkpoint.at, 2, "a message index");
+        assert_eq!(checkpoint.at, message_order(2), "a message row order");
 
         // The same file, resumed from it: the rows it names and the ones after, no earlier ones.
         let path = locate(root.path(), "1a7db9b1").unwrap();
@@ -973,8 +1208,8 @@ mod tests {
         }
         assert_eq!(first, [Some(0), Some(1), Some(2), Some(3), None]);
 
-        // A message the file gained: the read yields it, then the title row beside it, and
-        // nothing it read before.
+        // A message the file gained: the read yields it, and nothing it read before; the title
+        // did not change so it is not emitted again.
         let mut file: serde_json::Value = serde_json::from_str(PING).unwrap();
         file["messages"]
             .as_array_mut()
@@ -982,16 +1217,12 @@ mod tests {
             .push(json!({"role": "user", "content": [{"type": "text", "text": "again"}]}));
         std::fs::write(root.path().join("1a7db9b1.json"), file.to_string()).unwrap();
 
-        let mut gained = Vec::new();
-        for _ in 0..2 {
-            let message = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next())
-                .await
-                .expect("the read of the snapshot written again")
-                .unwrap()
-                .unwrap();
-            gained.push(message.index);
-        }
-        assert_eq!(gained, [Some(4), None], "the new message, then the title");
+        let gained = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next())
+            .await
+            .expect("the read of the snapshot written again")
+            .unwrap()
+            .unwrap();
+        assert_eq!(gained.index, Some(4), "the new message only");
     }
 
     #[rstest]
