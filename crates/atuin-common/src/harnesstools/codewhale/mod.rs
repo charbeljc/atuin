@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::rehydrate::{RehydrateError, RehydrateSession, Rehydrated};
 use super::resume::{self, CwdRequirement, ResumeError, ResumePlan, ResumeTarget};
-use super::{Harness, InstallHookError};
+use super::{Harness, HookChange, HookChanges, HookSet, InstallHookError};
 use crate::dirs::home_dir;
 use crate::env::var_nonempty;
 use crate::path::PathBufExt as _;
@@ -52,16 +52,26 @@ impl Harness for Codewhale {
     }
 
     /// Codewhale reads every `[[hooks.hooks]]` entry of its `config.toml` (see [`hooks`]).
-    async fn install_hooks(&self) -> Result<PathBuf, InstallHookError> {
-        hooks::install(&config_path(&home()), &std::env::current_exe()?).await
+    async fn change_hooks(&self, changes: HookChanges) -> Result<HookSet, InstallHookError> {
+        let config = config_path(&home());
+        match changes.history {
+            HookChange::Install => {
+                let executable = std::env::current_exe()?;
+                hooks::install(&config, &executable).await?;
+            }
+            HookChange::Remove => {
+                hooks::uninstall(&config).await?;
+            }
+            HookChange::Keep => {}
+        }
+        self.hooks().await
     }
 
-    async fn has_hooks(&self) -> Result<bool, InstallHookError> {
-        hooks::has(&config_path(&home())).await
-    }
-
-    async fn uninstall_hooks(&self) -> Result<bool, InstallHookError> {
-        hooks::uninstall(&config_path(&home())).await
+    async fn hooks(&self) -> Result<HookSet, InstallHookError> {
+        Ok(HookSet {
+            history: hooks::has(&config_path(&home())).await?,
+            prompt: false,
+        })
     }
 
     /// `codewhale --resume <id>`, which resumes a session by its id, or a prefix of it, from

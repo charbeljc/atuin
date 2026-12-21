@@ -38,8 +38,8 @@ const ENTRIES_NOT_A_LIST: InstallHookError =
 
 /// Install atuin's hooks in the Codewhale config at `config`, running `executable` (atuin, by
 /// absolute path: Codewhale does not run hooks with the user's shell `PATH`), and return that
-/// path. [`InstallHookError::AlreadyInstalled`] when the entries already say exactly this, so a
-/// rerun after an upgrade or a moved binary rewrites them and nothing else does.
+/// path. A config that already carries exactly these entries is left untouched, so a rerun after
+/// an upgrade or a moved binary rewrites them and nothing else does.
 pub async fn install(config: &Path, executable: &Path) -> Result<PathBuf, InstallHookError> {
     let command = json_hooks::hook_command(executable, HARNESS)?;
     let text = match tokio::fs::read_to_string(config).await {
@@ -49,14 +49,12 @@ pub async fn install(config: &Path, executable: &Path) -> Result<PathBuf, Instal
     };
     let mut doc: DocumentMut = text.parse().map_err(|_| NOT_TOML)?;
 
-    if !install_into(&mut doc, &command)? {
-        return Err(InstallHookError::AlreadyInstalled);
+    if install_into(&mut doc, &command)? {
+        if let Some(parent) = config.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        tokio::fs::write(config, doc.to_string()).await?;
     }
-
-    if let Some(parent) = config.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    tokio::fs::write(config, doc.to_string()).await?;
 
     Ok(config.to_path_buf())
 }
@@ -277,7 +275,7 @@ mod tests {
         install(&config, atuin).await.unwrap();
         let written = std::fs::read_to_string(&config).unwrap();
 
-        assert!(matches!(install(&config, atuin).await, Err(InstallHookError::AlreadyInstalled)));
+        assert_eq!(install(&config, atuin).await.unwrap(), config);
         assert_eq!(std::fs::read_to_string(&config).unwrap(), written);
     }
 
